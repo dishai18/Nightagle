@@ -1,0 +1,6 @@
+{
+  "name": "Nightangle",
+  "description": "Private, single-owner AI assistant for study, career, exams, notes, and everyday planning with Google Workspace sync.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

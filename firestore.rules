@@ -1,0 +1,18 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isVerifiedOwner() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'dishasharma6391@gmail.com';
+    }
+
+    match /owners/{ownerUid}/{subcollection}/{docId} {
+      allow read, write: if isVerifiedOwner() && request.auth.uid == ownerUid;
+    }
+  }
+}

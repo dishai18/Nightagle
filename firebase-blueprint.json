@@ -1,0 +1,37 @@
+{
+  "entities": {
+    "OwnerProfile": {
+      "title": "OwnerProfile",
+      "description": "Single-owner preferences and study profile",
+      "type": "object",
+      "properties": {
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "preferredName": { "type": "string", "maxLength": 80 },
+        "timezone": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerEmail"]
+    },
+    "ExamRecord": {
+      "title": "ExamRecord",
+      "description": "Confirmed or contested exam entry linked to notes and source",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 160 },
+        "dateISO": { "type": "string", "maxLength": 20 },
+        "confirmationState": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["id", "subject", "dateISO"]
+    }
+  },
+  "firestore": {
+    "/owners/{ownerUid}/profile/{docId}": {
+      "schema": "OwnerProfile",
+      "description": "Owner-only profile document"
+    },
+    "/owners/{ownerUid}/exams/{examId}": {
+      "schema": "ExamRecord",
+      "description": "Owner-only exam schedule records"
+    }
+  }
+}
