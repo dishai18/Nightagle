@@ -1,0 +1,13 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /settings
+Disallow: /memory
+Disallow: /mail
+Disallow: /exams
+Disallow: /notes
+Disallow: /planner
+Disallow: /plugins
+Disallow: /today
+
+Sitemap: https://nightangle.onrender.com/sitemap.xml

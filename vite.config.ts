@@ -12,6 +12,8 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        // Deferred registration happens inside src/main.tsx after load + idle
+        injectRegister: false,
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
@@ -45,17 +47,42 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          // Exclude heavy lazy PDF/ZIP/canvas bundles from eager SW precache
+          globIgnores: [
+            '**/pdf.worker*',
+            '**/pdf-*.js',
+            '**/pdfjs*',
+            '**/jspdf*',
+            '**/html2canvas*',
+            '**/jszip*',
+            '**/robots.txt',
+            '**/sitemap.xml',
+            '**/llms.txt',
+            '**/.well-known/**',
+          ],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/robots\.txt$/,
+            /^\/sitemap\.xml$/,
+            /^\/llms\.txt$/,
+            /^\/\.well-known\//,
+            /^\/assets\//,
+            /\/[^/?]+\.[a-zA-Z0-9]+$/,
+          ],
           runtimeCaching: [
-            // Explicitly guarantee private backend routes & Google auth/workspace APIs are NEVER cached
+            // Strictly NEVER cache backend routes, auth endpoints, Workspace APIs, or crawl manifests
             {
               urlPattern: /^\/api\/.*/i,
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^https:\/\/([^/]+\.)?googleapis\.com\/.*/i,
+              urlPattern: /^\/(robots\.txt|sitemap\.xml|llms\.txt|\.well-known\/.*)/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/([^/]+\.)?(googleapis\.com|firebaseapp\.com|accounts\.google\.com|oauth2\.googleapis\.com|identitytoolkit\.googleapis\.com|securetoken\.googleapis\.com)\/.*/i,
               handler: 'NetworkOnly',
             },
             {
@@ -108,6 +135,11 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: 'es2022',
+      cssCodeSplit: true,
+      reportCompressedSize: true,
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

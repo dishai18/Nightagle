@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+// JSZip is dynamically imported only when the user exports a backup bundle.
 
 export const APPS_SCRIPT_MANIFEST_JSON = `{
   "timeZone": "Asia/Kolkata",
@@ -299,6 +299,7 @@ export async function downloadProjectBackupZip(params: {
   sheetId?: string;
   exportSnapshotJson: string;
 }): Promise<void> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   zip.file('apps-script/Code.gs', generateAppsScriptCodeGs(params.ownerEmail, params.sheetId));
   zip.file('apps-script/appsscript.json', APPS_SCRIPT_MANIFEST_JSON);

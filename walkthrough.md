@@ -1,36 +1,58 @@
-# Nightangle AI — Production Readiness & Security Walkthrough
-
 # Security Summary
 
-This audit hardened Nightangle for public deployment on Render (`https://nightangle.onrender.com/`) while keeping every feature within ₹0 free-tier infrastructure limits and protecting private user data:
+| Category | Status | Control & Verification |
+| --- | --- | --- |
+| Authentication & Owner Lock | Verified | Single-owner lock enforced on both client (`src/services/auth.ts`) and server (`verifyOwnerIdentity` via SHA-256 owner digest fallback or `OWNER_EMAIL` env var). Unauthenticated `POST /api/ai/chat` returns HTTP `401`. |
+| Clickjacking & Transport Security | Hardened | Added `Strict-Transport-Security: max-age=31536000; includeSubDomains` on HTTPS/production responses, `frame-ancestors 'none'` and `X-Frame-Options: DENY` in production (preview hosts allow `aistudio.google.com` / `*.google.com` frames only). |
+| CORS & CSRF Protection | Hardened | Replaced wildcard `*.onrender.com` origin regex with exact allowlist (`APP_URL`, `ALLOWED_ORIGINS`, request host, `https://nightangle.onrender.com`, localhost). Arbitrary `.onrender.com` and third-party origins return HTTP `403`. `POST /api/*` requires `X-Requested-With: XMLHttpRequest` (`403` when missing). |
+| Content Security Policy & XSS | Verified | Zero `unsafe-eval`, zero runtime `eval(` / `new Function(`. DOMPurify sanitizes Markdown and highlighted code. `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`. |
+| SSRF & Prompt Injection | Verified | `/api/plugins/test-openapi` validates HTTPS origin, DNS resolution against reserved/private IPv4/IPv6 ranges, blocks redirects, and caps response body size. Untrusted content is fenced inside `<untrusted_data>` tags. |
+| Service Worker Privacy | Hardened | Workbox `runtimeCaching` enforces `NetworkOnly` for `/api/*`, `/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/.well-known/*`, and all Google/Firebase auth & Workspace hosts. Heavy lazy PDF/ZIP/canvas chunks are excluded from eager precaching. |
+| Public Discoverability Hygiene | Verified | `/robots.txt`, `/sitemap.xml`, `/llms.txt`, and `/.well-known/ard.json` expose public landing metadata only — zero personal Gmail addresses, secrets, tokens, or restricted API endpoints. Private views dynamically set `<meta name="robots" content="noindex, nofollow">`. |
+| Dependency Audit | Informational | `bun audit` reports 4 moderate transitive build-time notices under `vite-plugin-pwa > workbox-build > glob / minimatch` (not shipped in client runtime bundle). No production runtime dependency alerts reported. |
 
-- **Personal Identity Scrubbing & Sandbox Isolation**: Removed all hardcoded references to the owner's personal Gmail address from frontend source (`src/`), built client bundles (`dist/`), environment examples (`.env.example`), Firebase rules (`firestore.rules`), Apps Script templates (`apps-script/Code.gs`), and unit tests. Public Sandbox Mode now runs strictly on fictional student persona data (`Maya Nair` / `maya.nair@example.edu`) isolated from real Google Workspace state and private browser caches.
-- **Server-Side Single-Owner Authorization**: Moved owner enforcement onto the Express backend (`POST /api/auth/verify-owner` and `/api/*` middleware) comparing verified Firebase ID tokens and Google Workspace OAuth tokens against `process.env.OWNER_EMAIL` (with SHA-256 fallback digest matching when `OWNER_EMAIL` is unset). Unauthenticated `/api/ai/chat`, `/api/plugins/*`, and `/api/tools/*` requests fail closed with HTTP `401`/`403`.
-- **CSRF, CORS, Rate Limiting & HTTP Security Headers**: Enforced strict origin checking, mandatory `X-Requested-With: XMLHttpRequest` CSRF protection header on state-changing/AI/plugin API routes, per-route in-memory rate limits, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, and strict Content Security Policy (`script-src` without `'unsafe-eval'`).
-- **Eliminated Dynamic Code Evaluation**: Replaced `new Function()` in the scientific calculator with a deterministic recursive-descent math parser (`src/core/mathEvaluator.ts`) blocking arbitrary code execution.
-- **SSRF & DNS Rebinding Protection**: Hardened `src/core/mailAndSecurity.ts` and `/api/plugins/openapi-parse` + `/api/plugins/test-call` with full IPv4 and IPv6 CIDR private/reserved IP blocking (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, `::1`, `fe80::/10`, `fc00::/7`, IPv4-mapped `::ffff:`), DNS hostname resolution before outbound requests, HTTPS-only enforcement, and same-origin base URL verification.
-- **Untrusted Data Fencing & Prompt Injection Defense**: Fenced external Gmail alerts, PDF excerpts, custom plugin outputs, and long-term memory context inside explicit `<untrusted_data>` tags on the server AI prompt builder (`server.ts`), expanded scam/UPI fee link detection, enabled AI context review preview by default, and added a sensitive-token blocker (`src/core/memoryEngine.ts`) preventing passwords, OTPs, API keys, or ID numbers from saving into long-term memory.
-- **Service Worker & Sign-Out Privacy**: Configured Vite PWA Workbox `NetworkOnly` runtime caching rules for `/api/*` and `*.googleapis.com/*` so private API payloads are never stored in browser caches, and ensured `handleSignOut()` clears all private client caches and session tokens.
-- **Remaining Security Advisory**: Build-time development tooling (`vite-plugin-pwa` / Workbox dev dependencies) showed 4 moderate transitive dependency notices during dependency inspection; zero runtime production browser or server code execution paths are affected.
+---
 
 ## PoC Verification
 
-All checks below were executed directly against the updated codebase and live local server (`http://localhost:3000`):
+### 1. Performance & Bundle Size (Before vs After — Measured Locally)
 
-1. **Automated Unit Test Suite (`npx --yes tsx --test src/core/nightangle.test.ts`)**:
-   - **Result**: `17/17` subtests passed (`0` failures).
-   - Verified proactive Monday 7 PM IST exam briefing, exam rescheduling cancelling obsolete reminders, conflict pausing, PDF note matching vs uncovered topic refusal, Hindi/Hinglish date parsing, email priority/scam/prompt-injection flagging, CSV/Sheet formula escaping, SSE stream chunk parsing, CSP-safe math evaluation & injection rejection (`process.exit(1)`), HTML/XSS escaping in syntax highlighter & LaTeX formatter, sensitive memory blocking & numeric contradiction detection, Dot proactive briefing & quiet hours, SSC CHSL 140+ & BCA attendance analytics, Study Studio flashcards/revision/Q&A, IPv4/IPv6 SSRF CIDR blocking, and chat archiving/smart titles.
-2. **TypeScript & Vite Production Build Verification**:
-   - `npm run lint` (`tsc --noEmit`): exited `0` with zero type errors.
-   - `npm run build` (`vite build`): compiled clean production bundle into `dist/` including lazy-loaded workspace chunks.
-3. **Personal Email & Dynamic Eval Leakage Scan**:
-   - `grep -rnIE 'dishasharma6391'` across `src`, `dist`, `apps-script`, `firestore.rules`, `.env.example`, `server.ts`, `public`, `index.html`: **0 matches**.
-   - `grep -rnIE 'new Function|eval\('` across `src`, `server.ts`: **0 runtime matches** (only header comment in `src/core/mathEvaluator.ts`).
-4. **Live Backend HTTP Security Verification (`curl`)**:
-   - `GET /api/health` returned `HTTP 200` with `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Content-Security-Policy` headers active.
-   - Unauthenticated `POST /api/ai/chat` with CSRF header returned `HTTP 401`.
-   - `POST /api/ai/chat` missing `X-Requested-With` header returned `HTTP 403`.
-5. **Headless Chromium Browser Verification (`playwright-cli`)**:
-   - **Signed-out screen (`1440x900`)**: Verified custom `NightangleLogo`, zero personal email leaked in DOM, and Sandbox entry flow.
-   - **Sandbox Desktop (`1440x900`)**: Verified Dot-like Morning/Evening Briefing panel, exam alert provenance, SSC CHSL 140+ analytics tab, Notes Study Studio (Self-Quiz, Flashcards, Revision Sheet & Q&A), `Ctrl+K` Global Search modal, and Settings (`Gemini Helium`, Free-Tier Resource Status, Security Log).
-   - **Mobile Dark Theme (`360x800` & `320x640`)**: Verified zero horizontal overflow (`scrollWidth === clientWidth`, `overflow: false`) across both viewports, crisp header spacing, and single-row non-clipping composer placeholder.
+| Metric | Before | After | Change |
+| --- | --- | --- | --- |
+| Initial JS Entry Chunk (`dist/assets/index-*.js`, raw) | `1,710.37 kB` | `234.15 kB` | `-86.3%` (`-1,476.2 kB`) |
+| Initial JS Entry Chunk (gzip) | `518.55 kB` | `73.76 kB` (`63.43 kB` br) | `-85.8%` (`-444.8 kB`) |
+| `PluginsAndSettingsView` Chunk (gzip) | `40.61 kB` | `12.47 kB` | `-69.3%` (lazy `JSZip`) |
+| SW Precache Total | `2,370.33 KiB` (`25` entries) | `984.17 KiB` (`40` entries) | `-58.5%` |
+| Initial Paint Snapshot (`390×844` mobile) | Blocked on `Checking Nightangle session…` | Full `<h1>`, Sign-In & Sandbox buttons immediately | Unblocked |
+| Mobile First Paint (local headless Chromium) | `772 ms` (dev) | `88 ms` (prod) | `-88.6%` |
+| Mobile FCP (local headless Chromium) | `980 ms` (dev) | `344 ms` (prod) | `-64.9%` |
+| Mobile DOMContentLoaded / Load (local) | `766 ms` / `770 ms` | `114 ms` / `126 ms` | `-83.6%` |
+| Transferred Resources on Landing | `47` req / `15.7 MB` (dev) | `6` req / `89.3 KB` total (`77.5 KB` JS) | Minimal |
+
+*Note: Local headless Chromium timings verify architectural and bundle gains; live Google PageSpeed Insights mobile/desktop scores and LCP on `https://nightangle.onrender.com/` should be re-measured after redeploying to Render.*
+
+### 2. SEO, Routing, & AI Discoverability Checks
+
+Executed against both dev (`http://localhost:3000`) and ephemeral production (`NODE_ENV=production` on port `3099`):
+
+- `GET /robots.txt` → `200 OK`, `text/plain; charset=utf-8`, `Cache-Control: public, max-age=3600`, valid RFC 9309 rules disallowing `/api/` and private dashboard paths, pointing to `Sitemap: https://nightangle.onrender.com/sitemap.xml`.
+- `GET /sitemap.xml` → `200 OK`, `application/xml; charset=utf-8`, lists `https://nightangle.onrender.com/` only.
+- `GET /llms.txt` → `200 OK`, `text/plain; charset=utf-8`, concise public Nightangle overview with zero private data or API secrets.
+- `GET /.well-known/ard.json` → `200 OK`, `application/json; charset=utf-8`, valid ARD manifest with 2 entries (`urn:air:nightangle.onrender.com:web:public-overview`, `urn:air:nightangle.onrender.com:app:web-client`).
+- `GET /.well-known/missing.json` → `404 Not Found`, JSON.
+- `GET /api/missing` → `404 Not Found`, JSON.
+- `GET /missing.js` (prod) → `404 Not Found`, `text/plain; charset=utf-8` (never falls back to `index.html`).
+- `GET /assets/index-*.js` (prod) → `200 OK`, `Cache-Control: public, max-age=31536000, immutable`, `Content-Encoding: gzip`.
+- `GET /sw.js` (prod) → `200 OK`, `Cache-Control: no-cache`, registered lazily after window load (`swCount: 1`).
+
+### 3. Security Gate & Regression Checks
+
+- `POST /api/ai/chat` (no token, with CSRF header) → `401`
+- `POST /api/ai/chat` (missing `X-Requested-With`) → `403`
+- `GET /api/health` with `Origin: https://evil.example.com` → `403`
+- `GET /api/health` with `Origin: https://other-random-app.onrender.com` → `403`
+- `GET /api/health` with `Origin: https://nightangle.onrender.com` → `200`
+- Automated unit tests (`npx --yes tsx --test src/core/nightangle.test.ts src/core/discoverability.test.ts`): `22/22` passed.
+- Production build (`npm run build`) and type-check (`tsc --noEmit`): passed cleanly.
+- Playwright CLI (`390×844` mobile & `1440×900` desktop): zero console errors, zero console warnings, zero horizontal overflow, landing `robots="index, follow"`, Sandbox `robots="noindex, nofollow"`, navigation to Settings/workspace tabs verified.
+- Personal email leak scan & `eval`/`new Function` scan: zero matches.

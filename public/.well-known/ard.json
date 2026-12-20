@@ -1,0 +1,55 @@
+{
+  "entries": [
+    {
+      "identifier": "urn:air:nightangle.onrender.com:web:public-overview",
+      "displayName": "Nightangle Public Overview",
+      "description": "Public documentation and overview for Nightangle, a private single-owner AI assistant for study, career, and everyday planning with an isolated synthetic sandbox.",
+      "type": "text/plain",
+      "version": "1.0.0",
+      "url": "https://nightangle.onrender.com/llms.txt",
+      "representativeQueries": [
+        "What is Nightangle AI assistant?",
+        "Does Nightangle offer a free personal study and planning assistant?",
+        "How does Nightangle handle privacy and single-owner access?",
+        "Can I try Nightangle in a fictional sandbox without signing in?"
+      ],
+      "publisher": {
+        "identifier": "urn:air:nightangle.onrender.com",
+        "displayName": "Nightangle"
+      }
+    },
+    {
+      "identifier": "urn:air:nightangle.onrender.com:app:web-client",
+      "displayName": "Nightangle Web Application",
+      "description": "Installable Progressive Web App landing page for Nightangle. Private user dashboards and Workspace integrations require verified single-owner authentication.",
+      "type": "application/json",
+      "version": "1.0.0",
+      "data": {
+        "name": "Nightangle",
+        "url": "https://nightangle.onrender.com/",
+        "applicationCategory": "ProductivityApplication",
+        "access": "single-owner-authenticated",
+        "publicSandboxAvailable": true,
+        "operatingSystem": "Web, PWA",
+        "pricing": {
+          "price": "0",
+          "currency": "INR"
+        },
+        "languages": ["en", "hi", "hi-Latn"],
+        "privacy": {
+          "publicUserDataExposed": false,
+          "privateApiIndexed": false
+        }
+      },
+      "representativeQueries": [
+        "Open the Nightangle web application landing page",
+        "Check if Nightangle supports offline PWA installation",
+        "What languages does Nightangle support?"
+      ],
+      "publisher": {
+        "identifier": "urn:air:nightangle.onrender.com",
+        "displayName": "Nightangle"
+      }
+    }
+  ]
+}

@@ -146,7 +146,7 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
     e.preventDefault();
     if (!newTitle.trim() || !newSubject.trim() || !newBody.trim()) return;
     const fileName = `${newTitle.trim().replace(/\s+/g, ' ')}.pdf`;
-    const blob = generateStudyNotePdfBlob({
+    const blob = await generateStudyNotePdfBlob({
       title: newTitle.trim(),
       subject: newSubject.trim(),
       bodyText: newBody.trim(),

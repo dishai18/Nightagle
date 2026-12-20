@@ -1,8 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Check, Copy } from 'lucide-react';
 import { highlightCodeToHtml, injectMathHtmlMarkers } from '../core/markdownRich';
+
+let monoFontLoaded = false;
+function ensureMonoFontLoaded(): void {
+  if (monoFontLoaded || typeof document === 'undefined') return;
+  monoFontLoaded = true;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap';
+  document.head.appendChild(link);
+}
 
 interface MarkdownRendererProps {
   content: string;
@@ -75,6 +85,12 @@ function splitCodeSegments(raw: string): Segment[] {
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const segments = useMemo(() => splitCodeSegments(content), [content]);
+
+  useEffect(() => {
+    if (segments.some((s) => s.type === 'code')) {
+      ensureMonoFontLoaded();
+    }
+  }, [segments]);
 
   const handleCopyCode = async (code: string, idx: number) => {
     try {

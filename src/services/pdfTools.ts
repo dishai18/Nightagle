@@ -1,16 +1,19 @@
-import { jsPDF } from 'jspdf';
-import * as pdfjsLib from 'pdfjs-dist';
-
-// Point PDF.js worker to the bundled Vite asset
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+// Heavy PDF libraries (pdfjs-dist, jspdf) are dynamically imported on demand
+// so they never inflate the initial page bundle or delay mobile LCP.
 
 export async function extractPdfTextFromBuffer(
   buffer: ArrayBuffer,
   maxPages = 20
 ): Promise<{ text: string; pageCount: number }> {
+  const [pdfjsLib, workerModule] = await Promise.all([
+    import('pdfjs-dist'),
+    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+  ]);
+
+  if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
+  }
+
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
   const pdf = await loadingTask.promise;
   const pageCount = pdf.numPages;
@@ -36,13 +39,14 @@ export async function extractPdfTextFromBuffer(
   };
 }
 
-export function generateStudyNotePdfBlob(params: {
+export async function generateStudyNotePdfBlob(params: {
   title: string;
   subject: string;
   course?: string;
   semester?: string;
   bodyText: string;
-}): Blob {
+}): Promise<Blob> {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const marginX = 48;
   const maxWidth = 500;

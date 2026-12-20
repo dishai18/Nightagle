@@ -5,10 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <title>Nightangle — Private Study, Career & Everyday Assistant</title>
     <meta name="description" content="Private, single-owner AI assistant for study, career, exams, notes, and everyday planning with Google Workspace sync." />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://nightangle.onrender.com/" />
+    <meta property="og:url" content="https://nightangle.onrender.com/" />
     <meta property="og:title" content="Nightangle — Private Study, Career & Everyday Assistant" />
     <meta property="og:description" content="Private, single-owner AI assistant for study, career, exams, notes, and everyday planning with Google Workspace sync." />
     <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://nightangle.onrender.com/pwa-512x512.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Nightangle — Private Study, Career & Everyday Assistant" />
+    <meta name="twitter:description" content="Private, single-owner AI assistant for study, career, exams, notes, and everyday planning with Google Workspace sync." />
     <meta name="theme-color" content="#5B1D3B" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -16,12 +22,51 @@
     <meta name="apple-mobile-web-app-title" content="Nightangle" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="Nightangle LLMs Summary" />
+    <link rel="agentic-resource-discovery" type="application/json" href="/.well-known/ard.json" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      id="na-fonts-css"
       rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+      media="print"
     />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+      />
+    </noscript>
+    <script>
+      try {
+        if (localStorage.getItem('na_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
+    <style>
+      :root{--na-bg:#FAF8FC;--na-surface:#FFFFFF;--na-text:#1C1426;--na-muted:#524361;--na-border:#E6DDF0;--na-wine:#5B1D3B}
+      html.dark{--na-bg:#0D0A12;--na-surface:#17121F;--na-text:#F4EFF9;--na-muted:#C9BBD8;--na-border:#2E243D;--na-wine:#C084FC}
+      html,body{margin:0;background:var(--na-bg);color:var(--na-text);font-family:'DM Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+    </style>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Nightangle",
+        "url": "https://nightangle.onrender.com/",
+        "description": "Private, single-owner AI assistant for study, career, exams, notes, and everyday planning with Google Workspace sync.",
+        "applicationCategory": "ProductivityApplication",
+        "operatingSystem": "Web",
+        "inLanguage": ["en", "hi"],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "INR"
+        }
+      }
+    </script>
   </head>
   <body class="bg-[#FAF8FC] text-[#1C1426] dark:bg-[#0D0A12] dark:text-[#F4EFF9] antialiased selection:bg-[#7B2D52]/20 selection:text-[#5B1D3B] dark:selection:bg-[#C084FC]/25 dark:selection:text-[#F5D0FE]">
     <div id="root"></div>

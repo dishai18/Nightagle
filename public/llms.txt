@@ -1,0 +1,32 @@
+# Nightangle
+
+> Nightangle is a private, single-owner personal AI assistant web application designed for study, career preparation, exam planning, notes organization, and everyday scheduling with Google Workspace integration.
+
+## Overview
+
+- **Access model**: Single-owner private workspace protected by verified Google Sign-In and server-side owner authorization. No personal user data is exposed publicly.
+- **Public landing page**: `https://nightangle.onrender.com/`
+- **Interactive demo**: A synthetic sandbox mode using strictly fictional sample fixtures is available on the landing page without signing in.
+- **Cost model**: Built on free-tier and open-source web architecture (₹0 personal operating cost).
+- **Timezone default**: `Asia/Kolkata` (IST).
+
+## Public Resources
+
+- [Home / Landing Page](https://nightangle.onrender.com/): Overview, sign-in entry point, and synthetic sandbox launcher.
+- [Sitemap](https://nightangle.onrender.com/sitemap.xml): Public indexable URLs only.
+- [Robots Policy](https://nightangle.onrender.com/robots.txt): Crawler rules keeping private application views and backend routes excluded from indexing.
+- [Agentic Resource Discovery Manifest](https://nightangle.onrender.com/.well-known/ard.json): Machine-readable manifest describing public Nightangle capabilities.
+
+## Capabilities (After Owner Authentication)
+
+- Conversational study and career planning in English, Hindi, and Hinglish.
+- Exam timetable tracking and spaced revision reminders.
+- Note library organization with local/on-demand PDF text extraction and export.
+- Read-first Google Workspace integration (Gmail triage, Calendar conflict checks, Drive notes, Tasks, Sheets vault sync).
+- Offline-capable Progressive Web App shell that strictly avoids caching private API responses, emails, or authentication tokens.
+
+## Privacy & Security
+
+- Private backend routes require authenticated owner verification and are intentionally omitted from this public file.
+- External emails, documents, and web content are treated as untrusted data.
+- Personal records, credentials, and tokens are never published in discoverability files.

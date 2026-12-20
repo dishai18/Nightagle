@@ -9,6 +9,10 @@ interface SignedOutScreenProps {
   notice: string | null;
   darkMode: boolean;
   onToggleTheme: () => void;
+  backendWaking?: boolean;
+  backendError?: string | null;
+  onRetryBackend?: () => void;
+  onPrefetch?: () => void;
 }
 
 export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
@@ -18,6 +22,10 @@ export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
   notice,
   darkMode,
   onToggleTheme,
+  backendWaking = false,
+  backendError = null,
+  onRetryBackend,
+  onPrefetch,
 }) => {
   return (
     <div className="min-h-screen nightangle-backdrop flex flex-col justify-between p-4 sm:p-8">
@@ -77,10 +85,34 @@ export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
             </div>
           )}
 
+          {(backendWaking || backendError) && (
+            <div
+              role="status"
+              className="mt-5 rounded-2xl border border-[var(--na-border)] bg-[var(--na-surface-muted)] px-4 py-2.5 text-xs text-[#524361] dark:text-[#C9BBD8] flex items-center justify-between gap-3"
+            >
+              <span>
+                {backendError
+                  ? backendError
+                  : 'Server is waking up from free-tier sleep. Sandbox works immediately.'}
+              </span>
+              {backendError && onRetryBackend && (
+                <button
+                  type="button"
+                  onClick={onRetryBackend}
+                  className="shrink-0 font-medium text-[var(--na-wine)] underline underline-offset-2"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button
               type="button"
               onClick={onSignIn}
+              onMouseEnter={onPrefetch}
+              onFocus={onPrefetch}
               disabled={isSigningIn}
               className="gsi-material-button"
             >
@@ -102,6 +134,8 @@ export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
             <button
               type="button"
               onClick={onStartSandbox}
+              onMouseEnter={onPrefetch}
+              onFocus={onPrefetch}
               className="min-h-[44px] px-4 py-2 rounded-full border border-[var(--na-border)] bg-[var(--na-surface-muted)] text-sm font-medium inline-flex items-center justify-center gap-2 hover:opacity-90 transition-opacity"
             >
               <FlaskConical className="w-4 h-4 text-[var(--na-wine)]" />

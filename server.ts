@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import dns from 'dns/promises';
 import express, { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
+import compression from 'compression';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -59,6 +60,13 @@ const researchCache = new Map<string, { data: unknown; expiresAt: number }>();
 
 function checkRateLimit(key: string, maxRequests = 30, windowMs = 60_000): boolean {
   const now = Date.now();
+  if (rateWindow.size > 500) {
+    for (const [k, list] of rateWindow.entries()) {
+      const fresh = list.filter((t) => now - t < windowMs);
+      if (fresh.length === 0) rateWindow.delete(k);
+      else rateWindow.set(k, fresh);
+    }
+  }
   const timestamps = (rateWindow.get(key) || []).filter((t) => now - t < windowMs);
   if (timestamps.length >= maxRequests) {
     rateWindow.set(key, timestamps);
@@ -406,27 +414,88 @@ function getAllowedOrigins(req: Request): Set<string> {
       // Ignore malformed APP_URL
     }
   }
+  const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  for (const origin of extraOrigins) {
+    try {
+      allowed.add(new URL(origin).origin);
+    } catch {
+      // Ignore malformed entry
+    }
+  }
   const host = req.headers.host;
   if (host) {
     allowed.add(`https://${host}`);
     allowed.add(`http://${host}`);
   }
+  allowed.add('https://nightangle.onrender.com');
   allowed.add('http://localhost:3000');
   allowed.add('http://127.0.0.1:3000');
   return allowed;
+}
+
+function sendPublicDiscoveryFile(req: Request, res: Response, relativePath: string, contentType: string): void {
+  const candidates =
+    process.env.NODE_ENV === 'production'
+      ? [path.resolve(__dirname, 'dist', relativePath), path.resolve(__dirname, 'public', relativePath)]
+      : [path.resolve(__dirname, 'public', relativePath), path.resolve(__dirname, 'dist', relativePath)];
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) {
+    res.status(404).type('text/plain; charset=utf-8').send('Not found');
+    return;
+  }
+  const content = fs.readFileSync(filePath);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  if (req.method === 'HEAD') {
+    res.status(200).end();
+    return;
+  }
+  res.status(200).send(content);
 }
 
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  const isProd = process.env.NODE_ENV === 'production';
 
-  // Strict security headers (zero unsafe-eval)
-  app.use((_req, res, next) => {
+  // Standard HTTP gzip/deflate compression; strictly bypass SSE streams so AI tokens flush immediately
+  app.use(
+    compression({
+      threshold: 256,
+      filter: (req, res) => {
+        if (req.headers['x-no-compression']) return false;
+        const ct = String(res.getHeader('Content-Type') || '');
+        if (/text\/event-stream/i.test(ct)) return false;
+        if (req.path === '/api/ai/chat' && String(req.headers.accept || '').includes('text/event-stream')) {
+          return false;
+        }
+        return compression.filter(req, res);
+      },
+    })
+  );
+
+  // Strict security headers (zero unsafe-eval, HSTS on HTTPS/prod, clickjacking defense)
+  app.use((req, res, next) => {
+    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || isProd;
+    const isPreviewHost = /\.run\.app$/i.test(String(req.headers.host || ''));
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    const frameAncestors =
+      isProd && !isPreviewHost
+        ? "frame-ancestors 'none'"
+        : "frame-ancestors 'self' https://aistudio.google.com https://*.google.com";
+    if (isProd && !isPreviewHost) {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
     const csp = [
       "default-src 'self'",
       "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com",
@@ -435,6 +504,7 @@ async function startServer() {
       "img-src 'self' data: blob: https://*.googleusercontent.com",
       "connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com",
       "frame-src 'self' blob: https://accounts.google.com https://*.firebaseapp.com",
+      frameAncestors,
       "worker-src 'self' blob:",
       "object-src 'none'",
       "base-uri 'self'",
@@ -444,16 +514,31 @@ async function startServer() {
     next();
   });
 
+  // Explicit crawler & AI agent discoverability routes (never fall back to index.html)
+  app.get('/robots.txt', (req, res) => {
+    sendPublicDiscoveryFile(req, res, 'robots.txt', 'text/plain; charset=utf-8');
+  });
+  app.get('/sitemap.xml', (req, res) => {
+    sendPublicDiscoveryFile(req, res, 'sitemap.xml', 'application/xml; charset=utf-8');
+  });
+  app.get('/llms.txt', (req, res) => {
+    sendPublicDiscoveryFile(req, res, 'llms.txt', 'text/plain; charset=utf-8');
+  });
+  app.get('/.well-known/ard.json', (req, res) => {
+    sendPublicDiscoveryFile(req, res, '.well-known/ard.json', 'application/json; charset=utf-8');
+  });
+  app.use('/.well-known', (_req, res) => {
+    res.status(404).json({ error: 'Well-known resource not found.' });
+  });
+
   // Strict CORS & CSRF header verification on /api/*
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
     const allowedOrigins = getAllowedOrigins(req);
 
     if (origin) {
-      const isTrustedHostedPreview =
-        /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
-        /^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin);
-      if (!allowedOrigins.has(origin) && !isTrustedHostedPreview) {
+      const isAiStudioDevPreview = !isProd && /^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.run\.app$/i.test(origin);
+      if (!allowedOrigins.has(origin) && !isAiStudioDevPreview) {
         res.status(403).json({ error: 'Cross-origin request blocked by Nightangle security policy.' });
         return;
       }
@@ -865,10 +950,42 @@ async function startServer() {
     }
   });
 
+  // Return JSON 404 for unknown API endpoints instead of SPA index.html
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/(index\.html|sw\.js|registerSW\.js|manifest\.webmanifest)$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (/(robots\.txt|sitemap\.xml|llms\.txt|ard\.json)$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          } else if (/\.(png|svg|ico|webp|jpg|jpeg|woff2?)$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res) => {
+      const reqPath = req.path || '/';
+      // Never serve index.html for missing static files, assets, or hidden routes
+      if (
+        reqPath.startsWith('/assets/') ||
+        reqPath.startsWith('/.well-known/') ||
+        /\/[^/]+\.[a-z0-9]{1,8}$/i.test(reqPath)
+      ) {
+        res.status(404).type('text/plain; charset=utf-8').send('Not found');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

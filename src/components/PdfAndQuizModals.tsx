@@ -17,8 +17,8 @@ interface PdfViewerModalProps {
 export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({ note, onClose }) => {
   if (!note) return null;
 
-  const handleDownloadRealPdf = () => {
-    const blob = generateStudyNotePdfBlob({
+  const handleDownloadRealPdf = async () => {
+    const blob = await generateStudyNotePdfBlob({
       title: note.title,
       subject: note.subject,
       course: note.course,
