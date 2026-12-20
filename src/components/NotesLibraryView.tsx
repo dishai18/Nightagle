@@ -1,5 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, ExternalLink, FilePlus2, FileText, FolderOpen, Pin, Search, Sparkles, Upload } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Edit3,
+  ExternalLink,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  Pin,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { matchNotesForSubject } from '../core/notesMatcher';
 import { extractPdfTextFromBuffer, generateStudyNotePdfBlob } from '../services/pdfTools';
 import { listDriveFoldersAndPdfs, uploadPdfToDrive, verifyDriveFileAccess } from '../services/workspace';
@@ -11,6 +24,7 @@ interface NotesLibraryViewProps {
   exams: ExamRecord[];
   onAddNote: (note: NoteRecord, linkToExamId?: string) => void;
   onUpdateNote: (note: NoteRecord) => void;
+  onDeleteNote?: (noteId: string) => void;
   onOpenNoteModal: (note: NoteRecord) => void;
   onGenerateQuizFromNote: (note: NoteRecord) => void;
 }
@@ -20,6 +34,7 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
   exams,
   onAddNote,
   onUpdateNote,
+  onDeleteNote,
   onOpenNoteModal,
   onGenerateQuizFromNote,
 }) => {
@@ -32,6 +47,10 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
   const [linkExamId, setLinkExamId] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [driveFiles, setDriveFiles] = useState<Array<{ id: string; name: string; webViewLink?: string; isFolder: boolean }>>([]);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editSubject, setEditSubject] = useState('');
+  const [editCategory, setEditCategory] = useState<NoteCategory>('important_topics');
 
   const displayedNotes = useMemo(() => {
     if (!query.trim()) {
@@ -46,6 +65,16 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
   const handleUploadLocalPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      setStatusMsg('Only valid PDF files are accepted here.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setStatusMsg('PDF exceeds 15 MB browser limit. Split large textbooks or link directly from Google Drive.');
+      e.target.value = '';
+      return;
+    }
     try {
       const buf = await file.arrayBuffer();
       const { text, pageCount } = await extractPdfTextFromBuffer(buf, 15);
@@ -68,7 +97,11 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
         updatedAtISO: now,
       };
       onAddNote(note);
-      setStatusMsg(`Imported ${file.name} (${pageCount} pages) into your Notes library.`);
+      setStatusMsg(
+        text.trim()
+          ? `Imported ${file.name} (${pageCount} pages) with extracted study text.`
+          : `Imported ${file.name} (${pageCount} pages). No embedded text layer detected (scanned image PDF) — viewer works, and you can paste key points if you want quiz/flashcards.`
+      );
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Could not read PDF file.');
     }
@@ -132,7 +165,6 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
         setStatusMsg(err instanceof Error ? `${err.message} — saved locally for download.` : 'Saved local PDF.');
       }
     } else {
-      // Trigger browser download immediately when not connected to Drive
       const a = document.createElement('a');
       a.href = localBlobUrl;
       a.download = fileName;
@@ -173,9 +205,9 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
       <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-lg font-semibold">Notes & PDF Library</h2>
+            <h2 className="font-display text-lg font-semibold">Notes, Flashcards & PDF Library</h2>
             <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">
-              Context-aware matching ranks Pinned → Important Topics → Detailed Notes.
+              Ranks Pinned → Important Topics → Detailed Notes. Open any note for Quiz, Flashcards, Revision Sheet, and grounded Q&A.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -297,7 +329,7 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
               rows={4}
               value={newBody}
               onChange={(e) => setNewBody(e.target.value)}
-              placeholder="Write your revision summary, formulas, or key definitions…"
+              placeholder="Write your revision summary, formulas, or Term: Definition pairs for auto-flashcards…"
               className="w-full rounded-xl border border-[var(--na-border)] bg-[var(--na-surface)] p-3 text-sm"
             />
             <div className="flex flex-wrap items-center gap-2.5">
@@ -325,67 +357,147 @@ export const NotesLibraryView: React.FC<NotesLibraryViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        {displayedNotes.map((note) => (
-          <div key={note.id} className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-4 flex flex-col justify-between gap-3">
-            <div>
-              <div className="flex items-center justify-between gap-2 text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">
-                <span>{note.subject} · {note.category.replace('_', ' ')}</span>
-                <span className={note.verifiedStatus === 'verified' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-600'}>
-                  {note.verifiedStatus === 'verified' ? 'Verified' : 'Locate needed'}
-                </span>
-              </div>
-              <h3 className="font-display text-base font-semibold mt-1 flex items-center gap-2">
-                <FileText className="w-4 h-4 text-[var(--na-wine)] shrink-0" />
-                <span className="truncate">{note.fileName}</span>
-              </h3>
-              {(note.verifiedSection || note.pageRange) && (
-                <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0] mt-1">
-                  {[note.verifiedSection, note.pageRange].filter(Boolean).join(' · ')}
-                </p>
+        {displayedNotes.map((note) => {
+          const isEditing = editingNoteId === note.id;
+          return (
+            <div key={note.id} className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-4 flex flex-col justify-between gap-3">
+              {isEditing ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onUpdateNote({
+                      ...note,
+                      title: editTitle.trim() || note.title,
+                      subject: editSubject.trim() || note.subject,
+                      category: editCategory,
+                      updatedAtISO: new Date().toISOString(),
+                    });
+                    setEditingNoteId(null);
+                  }}
+                  className="space-y-2 text-xs"
+                >
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    placeholder="Title"
+                    className="w-full min-h-[36px] rounded-xl border border-[var(--na-border)] bg-[var(--na-canvas)] px-2.5"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={editSubject}
+                      onChange={(e) => setEditSubject(e.target.value)}
+                      placeholder="Subject"
+                      className="min-h-[36px] rounded-xl border border-[var(--na-border)] bg-[var(--na-canvas)] px-2.5"
+                    />
+                    <select
+                      value={editCategory}
+                      onChange={(e) => setEditCategory(e.target.value as NoteCategory)}
+                      className="min-h-[36px] rounded-xl border border-[var(--na-border)] bg-[var(--na-canvas)] px-2.5"
+                    >
+                      <option value="pinned">Pinned</option>
+                      <option value="important_topics">Important Topics</option>
+                      <option value="detailed_notes">Detailed Notes</option>
+                      <option value="summary">Summary</option>
+                      <option value="practice">Practice</option>
+                    </select>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="submit" className="min-h-[34px] px-3 rounded-lg bg-[var(--na-wine)] text-white font-medium inline-flex items-center gap-1">
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Save</span>
+                    </button>
+                    <button type="button" onClick={() => setEditingNoteId(null)} className="min-h-[34px] px-3 rounded-lg border border-[var(--na-border)]">
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">
+                    <span>{note.subject} · {note.category.replace('_', ' ')}</span>
+                    <span className={note.verifiedStatus === 'verified' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-600'}>
+                      {note.verifiedStatus === 'verified' ? 'Verified' : 'Locate needed'}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-base font-semibold mt-1 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-[var(--na-wine)] shrink-0" />
+                    <span className="truncate">{note.fileName}</span>
+                  </h3>
+                  {(note.verifiedSection || note.pageRange) && (
+                    <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0] mt-1">
+                      {[note.verifiedSection, note.pageRange].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
+                </div>
               )}
-            </div>
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => onOpenNoteModal(note)}
-                className="min-h-[40px] px-3 rounded-xl bg-[var(--na-wine)] text-white text-xs font-medium inline-flex items-center gap-1.5"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onGenerateQuizFromNote(note)}
-                className="min-h-[40px] px-3 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface-muted)] text-xs font-medium inline-flex items-center gap-1.5"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--na-violet)]" />
-                <span>Quiz me</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateNote({
-                    ...note,
-                    category: note.category === 'pinned' ? 'important_topics' : 'pinned',
-                  })
-                }
-                className="min-h-[40px] px-2.5 rounded-xl border border-[var(--na-border)] text-xs inline-flex items-center gap-1"
-              >
-                <Pin className="w-3.5 h-3.5" />
-                <span>{note.category === 'pinned' ? 'Unpin' : 'Pin'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleVerifyOrLocate(note)}
-                className="min-h-[40px] px-2.5 rounded-xl border border-[var(--na-border)] text-xs inline-flex items-center gap-1"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{note.verifiedStatus === 'missing' ? 'Locate file' : 'Verify'}</span>
-              </button>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenNoteModal(note)}
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--na-wine)] text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onGenerateQuizFromNote(note)}
+                  className="min-h-[38px] px-3 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface-muted)] text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--na-violet)]" />
+                  <span>Quiz / Flashcards</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateNote({
+                      ...note,
+                      category: note.category === 'pinned' ? 'important_topics' : 'pinned',
+                    })
+                  }
+                  className="min-h-[38px] px-2.5 rounded-xl border border-[var(--na-border)] text-xs inline-flex items-center gap-1"
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                  <span>{note.category === 'pinned' ? 'Unpin' : 'Pin'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingNoteId(note.id);
+                    setEditTitle(note.title);
+                    setEditSubject(note.subject);
+                    setEditCategory(note.category);
+                  }}
+                  aria-label={`Edit ${note.fileName}`}
+                  className="min-h-[38px] px-2.5 rounded-xl border border-[var(--na-border)] text-xs inline-flex items-center gap-1"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleVerifyOrLocate(note)}
+                  className="min-h-[38px] px-2.5 rounded-xl border border-[var(--na-border)] text-xs inline-flex items-center gap-1"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{note.verifiedStatus === 'missing' ? 'Locate' : 'Verify'}</span>
+                </button>
+                {onDeleteNote && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteNote(note.id)}
+                    aria-label={`Delete note ${note.fileName}`}
+                    className="min-h-[38px] px-2.5 rounded-xl border border-[var(--na-border)] text-rose-600 text-xs inline-flex items-center"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

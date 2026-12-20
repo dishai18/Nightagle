@@ -205,3 +205,123 @@ export function buildGroundedQuizFromNote(note: NoteRecord): {
     uncoveredNotice: `Questions are drawn only from the ${lines.length} verified line(s) extracted from ${note.fileName}. Any other chapters remain uncovered until linked.`,
   };
 }
+
+export interface FlashcardItem {
+  id: string;
+  front: string;
+  back: string;
+  citation: string;
+}
+
+export function buildFlashcardsFromNote(note: NoteRecord): FlashcardItem[] {
+  const citation = `${note.fileName}${note.verifiedSection ? ` (${note.verifiedSection})` : ''}`;
+  const lines = note.extractedText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 10);
+
+  if (lines.length === 0) return [];
+
+  const cards: FlashcardItem[] = [];
+  for (let i = 0; i < Math.min(8, lines.length); i++) {
+    const raw = lines[i].replace(/^[-*•\d.]+\s*/, '').trim();
+    const colonIdx = raw.indexOf(':');
+    if (colonIdx > 2 && colonIdx < 52) {
+      cards.push({
+        id: `fc_${note.id}_${i}`,
+        front: raw.slice(0, colonIdx).trim(),
+        back: raw.slice(colonIdx + 1).trim(),
+        citation,
+      });
+    } else {
+      const dashParts = raw.split(/\s+[-–—]\s+/);
+      if (dashParts.length >= 2 && dashParts[0].length < 52) {
+        cards.push({
+          id: `fc_${note.id}_${i}`,
+          front: dashParts[0].trim(),
+          back: dashParts.slice(1).join(' — ').trim(),
+          citation,
+        });
+      } else {
+        cards.push({
+          id: `fc_${note.id}_${i}`,
+          front: `${note.subject} Key Point #${i + 1}`,
+          back: raw,
+          citation,
+        });
+      }
+    }
+  }
+  return cards;
+}
+
+export interface RevisionSheetSummary {
+  title: string;
+  subject: string;
+  citation: string;
+  keyPoints: string[];
+  emptyReason?: string;
+}
+
+export function buildRevisionSheetFromNote(note: NoteRecord): RevisionSheetSummary {
+  const citation = `${note.fileName}${note.verifiedSection ? ` (${note.verifiedSection})` : ''}${note.pageRange ? `, ${note.pageRange}` : ''}`;
+  const lines = note.extractedText
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[-*•\d.]+\s*/, '').trim())
+    .filter((l) => l.length > 8);
+
+  if (lines.length === 0) {
+    return {
+      title: note.title,
+      subject: note.subject,
+      citation,
+      keyPoints: [],
+      emptyReason: `No extractable text stored for "${note.fileName}". If it is a scanned image PDF, OCR/manual summary paste is required before Nightangle can build a grounded revision sheet.`,
+    };
+  }
+
+  return {
+    title: note.title,
+    subject: note.subject,
+    citation,
+    keyPoints: lines.slice(0, 14),
+  };
+}
+
+export function answerQuestionFromNote(note: NoteRecord, question: string): {
+  matchedLines: string[];
+  citation: string;
+  covered: boolean;
+} {
+  const citation = `${note.fileName}${note.verifiedSection ? ` (${note.verifiedSection})` : ''}`;
+  const tokens = tokenize(question).filter((t) => t.length >= 3);
+  const lines = note.extractedText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 8);
+
+  if (lines.length === 0 || tokens.length === 0) {
+    return { matchedLines: [], citation, covered: false };
+  }
+
+  const scored = lines
+    .map((line) => {
+      const lower = line.toLowerCase();
+      let hits = 0;
+      for (const tok of tokens) {
+        if (lower.includes(tok)) hits++;
+      }
+      return { line, hits };
+    })
+    .filter((x) => x.hits > 0)
+    .sort((a, b) => b.hits - a.hits)
+    .slice(0, 4)
+    .map((x) => x.line);
+
+  return {
+    matchedLines: scored,
+    citation,
+    covered: scored.length > 0,
+  };
+}
+

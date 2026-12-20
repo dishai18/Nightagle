@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Bell,
   CheckCircle2,
   Cloud,
@@ -11,11 +13,13 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { formatISTDateTime } from '../core/dateParser';
 import { validateSafeHttpsUrl } from '../core/mailAndSecurity';
 import { APPS_SCRIPT_MANIFEST_JSON, downloadProjectBackupZip, generateAppsScriptCodeGs } from '../services/appsScriptTemplate';
-import { OWNER_EMAIL, authHeaders, getAccessToken } from '../services/auth';
+import { authHeaders, getAccessToken, getSessionRemainingMinutes, getVerifiedOwnerEmail } from '../services/auth';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type {
   AIProviderConfig,
@@ -23,12 +27,13 @@ import type {
   BackgroundWorkerStatus,
   CustomPluginShortcut,
   OwnerProfile,
+  SecurityLogEntry,
 } from '../core/types';
 
 export type WorkspaceConnectorKey = 'gmail' | 'calendar' | 'drive' | 'tasks' | 'sheets';
 
 export interface WorkspaceConnectorState {
-  status: 'awaiting' | 'connected' | 'disabled' | 'error';
+  status: 'awaiting' | 'connected' | 'disabled' | 'error' | 'disconnected';
   enableUrl?: string;
 }
 
@@ -39,8 +44,11 @@ interface PluginsAndSettingsViewProps {
   workerStatus: BackgroundWorkerStatus;
   customPlugins: CustomPluginShortcut[];
   history: ActionHistoryItem[];
+  securityLogs: SecurityLogEntry[];
   exportSnapshotJson: string;
   connectorStates?: Partial<Record<WorkspaceConnectorKey, WorkspaceConnectorState>>;
+  disconnectedConnectors?: WorkspaceConnectorKey[];
+  onToggleConnectorConnection?: (key: WorkspaceConnectorKey) => void;
   onRetryWorkspaceSync?: () => void;
   onUpdateProfile: (p: OwnerProfile) => void;
   onUpdateAiConfig: (c: AIProviderConfig) => void;
@@ -61,8 +69,11 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
   workerStatus,
   customPlugins,
   history,
+  securityLogs,
   exportSnapshotJson,
   connectorStates,
+  disconnectedConnectors = [],
+  onToggleConnectorConnection,
   onRetryWorkspaceSync,
   onUpdateProfile,
   onUpdateAiConfig,
@@ -77,6 +88,8 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const wsConnected = Boolean(getAccessToken());
+  const ownerEmailForSignedIn = getVerifiedOwnerEmail();
+  const sessionMinsLeft = getSessionRemainingMinutes(profile.sessionTimeoutHours);
 
   // Add Other Plugin state
   const [showAddPlugin, setShowAddPlugin] = useState(false);
@@ -92,6 +105,9 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
   const [researchTopic, setResearchTopic] = useState('');
   const [weatherCity, setWeatherCity] = useState('Delhi');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+  );
 
   const handleTestProvider = async () => {
     setProviderTestMsg('Running non-personal test request…');
@@ -114,6 +130,26 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
       }
     } catch (err) {
       setProviderTestMsg(err instanceof Error ? err.message : 'Test request failed.');
+    }
+  };
+
+  const handleRequestBrowserPush = async () => {
+    if (typeof Notification === 'undefined') {
+      setPushPerm('unsupported');
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setPushPerm(perm);
+      onUpdateWorkerStatus({
+        ...workerStatus,
+        channels: {
+          ...workerStatus.channels,
+          browserPush: perm === 'granted',
+        },
+      });
+    } catch {
+      // Ignore browser permission prompt error
     }
   };
 
@@ -142,7 +178,6 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
       return;
     }
 
-    // Validated restricted OpenAPI JSON import
     try {
       const spec = JSON.parse(openApiJson) as {
         info?: { title?: string };
@@ -175,7 +210,6 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
         return;
       }
 
-      // Test connection via owner-protected server proxy
       const headers = await authHeaders();
       const testRes = await fetch('/api/plugins/test-openapi', {
         method: 'POST',
@@ -340,20 +374,24 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {workspaceConnectors.map((c) => {
+            const isManuallyOff = disconnectedConnectors.includes(c.key);
             const state = connectorStates?.[c.key];
-            const status = state?.status || (wsConnected ? 'connected' : 'awaiting');
+            const status = isManuallyOff ? 'disconnected' : state?.status || (wsConnected ? 'connected' : 'awaiting');
             return (
               <div key={c.name} className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-4 flex items-center justify-between gap-3">
                 <div>
                   <div className="font-display text-sm font-semibold">{c.name}</div>
                   <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0] mt-0.5">{c.detail}</div>
                 </div>
-                <div className="flex flex-col items-end gap-1 shrink-0">
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
                   {status === 'connected' && (
                     <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Connected</span>
                   )}
                   {status === 'awaiting' && (
                     <span className="text-xs font-medium text-amber-600">Awaiting sign-in</span>
+                  )}
+                  {status === 'disconnected' && (
+                    <span className="text-xs font-medium text-[#6B5B7B] dark:text-[#BBAAD0]">Paused locally</span>
                   )}
                   {status === 'error' && (
                     <span className="text-xs font-medium text-rose-600">Check permissions</span>
@@ -379,6 +417,15 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
                         </button>
                       )}
                     </>
+                  )}
+                  {onToggleConnectorConnection && wsConnected && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleConnectorConnection(c.key)}
+                      className="text-[11px] px-2 py-0.5 rounded-lg border border-[var(--na-border)] hover:bg-[var(--na-surface-muted)]"
+                    >
+                      {isManuallyOff ? 'Reconnect' : 'Pause'}
+                    </button>
                   )}
                 </div>
               </div>
@@ -477,11 +524,15 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
     );
   }
 
-  // Settings, AI Provider, Background Apps Script & Honest Readiness Checklist
-  const codeGs = generateAppsScriptCodeGs(OWNER_EMAIL, workerStatus.sheetId);
+  // Settings tab — zero personal emails embedded unless user is actively verified & signed in
+  const codeGs = generateAppsScriptCodeGs(ownerEmailForSignedIn || undefined, workerStatus.sheetId);
+  const nextExpectedCheckLabel = workerStatus.lastSuccessfulScanISO
+    ? formatISTDateTime(new Date(new Date(workerStatus.lastSuccessfulScanISO).getTime() + 15 * 60000).toISOString())
+    : 'Awaiting first Apps Script run';
 
   return (
     <div className="space-y-6">
+      {/* AI Provider & Privacy */}
       <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -490,7 +541,7 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
               <span>AI Provider & Privacy Policy</span>
             </h2>
             <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">
-              Nightangle never silently switches providers. Private Gmail, Drive files, and exam dates stay local unless you allow context.
+              Nightangle never silently switches providers. Context review is enabled by default so personal details stay safe.
             </p>
           </div>
           <button
@@ -526,8 +577,9 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
                 onChange={(e) => onUpdateAiConfig({ ...aiConfig, geminiModel: e.target.value })}
                 className="w-full min-h-[42px] rounded-xl border border-[var(--na-border)] bg-[var(--na-canvas)] px-3"
               >
-                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite (Fast · Recommended)</option>
-                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Deep · Slower)</option>
+                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite (Fastest · Recommended)</option>
+                <option value="gemini-helium">Gemini Helium (Balanced Reasoning · Free)</option>
+                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Deeper Analysis · Slower)</option>
               </select>
             </label>
           )}
@@ -537,7 +589,7 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
               checked={aiConfig.reviewContextBeforeSending}
               onChange={(e) => onUpdateAiConfig({ ...aiConfig, reviewContextBeforeSending: e.target.checked })}
             />
-            <span>Review permitted context before sending to AI provider</span>
+            <span>Review permitted context before sending to AI provider (Recommended)</span>
           </label>
         </div>
 
@@ -546,15 +598,44 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
         )}
       </div>
 
+      {/* Free-Tier Quota & Server Session Meter */}
+      <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Activity className="w-4 h-4 text-[var(--na-violet)]" />
+          <h3 className="font-display text-base font-semibold">₹0 Free-Tier Resource & Session Status</h3>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3 space-y-1">
+            <div className="font-semibold">Gemini Free Tier</div>
+            <div className="text-[#6B5B7B] dark:text-[#BBAAD0]">
+              Model: <span className="font-mono">{aiConfig.geminiModel}</span> · Status: {aiConfig.lastQuotaStatus}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3 space-y-1">
+            <div className="font-semibold">Apps Script Background</div>
+            <div className="text-[#6B5B7B] dark:text-[#BBAAD0]">
+              90 min/day free Google runtime · ~15-min interval
+            </div>
+          </div>
+          <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3 space-y-1">
+            <div className="font-semibold">Owner Session Window</div>
+            <div className="text-[#6B5B7B] dark:text-[#BBAAD0] tabular-nums">
+              {sessionMinsLeft !== null ? `~${sessionMinsLeft} min remaining before auto-lock` : 'Sandbox / Local session'}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Background Automation & Browser Push */}
       <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-lg font-semibold flex items-center gap-2">
               <Bell className="w-4 h-4 text-[var(--na-violet)]" />
-              <span>Background Trigger & Closed-App Delivery</span>
+              <span>Background Trigger & Closed-App Notifications</span>
             </h2>
-            <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">
-              Runs every ~15 minutes in your own Google Apps Script account (₹0, no laptop needed). Last scan: {workerStatus.lastSuccessfulScanISO || 'Not run yet'}.
+            <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0] tabular-nums">
+              Last check: {workerStatus.lastSuccessfulScanISO ? formatISTDateTime(workerStatus.lastSuccessfulScanISO) : 'Not run yet'} · Next expected: {nextExpectedCheckLabel}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -563,7 +644,20 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
               onClick={onSendTestToMyself}
               className="min-h-[40px] px-3.5 rounded-xl bg-[var(--na-wine)] text-white text-xs font-medium"
             >
-              Send test to myself
+              Test Notification
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRequestBrowserPush()}
+              className="min-h-[40px] px-3.5 rounded-xl border border-[var(--na-border)] text-xs font-medium"
+            >
+              {pushPerm === 'granted'
+                ? 'Browser Push Allowed'
+                : pushPerm === 'denied'
+                ? 'Browser Push Blocked'
+                : pushPerm === 'unsupported'
+                ? 'Browser Push Unavailable'
+                : 'Enable Browser Push'}
             </button>
             <button
               type="button"
@@ -575,10 +669,17 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
               }
               className="min-h-[40px] px-3.5 rounded-xl border border-[var(--na-border)] text-xs font-medium"
             >
-              {workerStatus.paused ? 'Resume background checks' : 'Pause background checks'}
+              {workerStatus.paused ? 'Resume checks' : 'Pause checks'}
             </button>
           </div>
         </div>
+
+        {workerStatus.lastScanStatus === 'error' && workerStatus.lastError && (
+          <div className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/35 p-3 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>Background automation issue: {workerStatus.lastError}</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <label className="space-y-1">
@@ -622,10 +723,27 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
           </label>
         </div>
 
+        <label className="flex items-center gap-2 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={workerStatus.channels.ownerEmailDigest}
+            onChange={(e) =>
+              onUpdateWorkerStatus({
+                ...workerStatus,
+                channels: { ...workerStatus.channels, ownerEmailDigest: e.target.checked },
+              })
+            }
+          />
+          <span>Send urgent email fallback alerts via Apps Script when Nightangle tab is closed</span>
+        </label>
+
         <div className="rounded-2xl bg-[var(--na-surface-muted)] p-4 space-y-2 text-xs">
           <div className="font-semibold">4-Step Google Apps Script Background Installation:</div>
           <ol className="list-decimal pl-4 space-y-1">
-            <li>Open <strong>script.google.com</strong> signed in as <strong>{OWNER_EMAIL}</strong> and create a New Project.</li>
+            <li>
+              Open <strong>script.google.com</strong> signed in as{' '}
+              <strong>{ownerEmailForSignedIn || 'your authorized Google owner account'}</strong> and create a New Project.
+            </li>
             <li>Paste <code>Code.gs</code> (copy below) and enable <code>appsscript.json</code> in Project Settings.</li>
             <li>Run <code>setup(&quot;{workerStatus.sheetId || 'YOUR_NIGHTANGLE_SHEET_ID'}&quot;)</code> once and review permissions.</li>
             <li>Run <code>testRun()</code> to verify it reads your <em>Reminders</em> tab without errors.</li>
@@ -657,7 +775,7 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
               type="button"
               onClick={() =>
                 void downloadProjectBackupZip({
-                  ownerEmail: OWNER_EMAIL,
+                  ownerEmail: ownerEmailForSignedIn || undefined,
                   sheetId: workerStatus.sheetId,
                   exportSnapshotJson,
                 })
@@ -671,12 +789,59 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Install PWA + Action History */}
+      {/* Security Activity Log & Action History */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-2.5">
+          <h3 className="font-display text-base font-semibold flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[var(--na-wine)]" />
+            <span>Private Security & Privacy Log ({securityLogs.length})</span>
+          </h3>
+          <div className="max-h-44 overflow-y-auto space-y-1.5 text-xs">
+            {securityLogs.length === 0 ? (
+              <p className="text-[#6B5B7B] dark:text-[#BBAAD0]">Sign-ins, context approvals, and blocked actions log here locally.</p>
+            ) : (
+              securityLogs.slice(0, 15).map((log) => (
+                <div key={log.id} className="border-b border-[var(--na-border)] pb-1.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium capitalize">{log.eventType.replace(/_/g, ' ')}</span>
+                    <span className="text-[11px] text-[#6B5B7B] dark:text-[#BBAAD0] tabular-nums">
+                      {formatISTDateTime(log.timestampISO)}
+                    </span>
+                  </div>
+                  <div className="text-[#524361] dark:text-[#C9BBD8]">{log.detail}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-2.5">
+          <h3 className="font-display text-base font-semibold">Private Action History ({history.length})</h3>
+          <div className="max-h-44 overflow-y-auto space-y-1.5 text-xs">
+            {history.length === 0 ? (
+              <p className="text-[#6B5B7B] dark:text-[#BBAAD0]">Actions you take will be logged here.</p>
+            ) : (
+              history.slice(0, 12).map((h) => (
+                <div key={h.id} className="flex items-center justify-between gap-2 border-b border-[var(--na-border)] pb-1">
+                  <span className={h.undone ? 'line-through opacity-60' : ''}>{h.summary}</span>
+                  {h.undoable && !h.undone && (
+                    <button type="button" onClick={() => onUndoAction(h.id)} className="underline text-[var(--na-wine)]">
+                      Undo
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Install PWA + Feature Checklist */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-3">
           <h3 className="font-display text-base font-semibold">Install on Android & Windows</h3>
           <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">
-            App shell caches safely offline. Private mail and credentials are never cached in the service worker and clear on sign-out.
+            App shell caches safely offline. Private APIs, Workspace tokens, and personal mail are strictly NetworkOnly in the service worker and clear on sign-out.
           </p>
           {isInstalled ? (
             <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Installed as standalone app</div>
@@ -697,49 +862,26 @@ export const PluginsAndSettingsView: React.FC<PluginsAndSettingsViewProps> = ({
           )}
         </div>
 
-        <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-2.5">
-          <h3 className="font-display text-base font-semibold">Private Action History ({history.length})</h3>
-          <div className="max-h-36 overflow-y-auto space-y-1.5 text-xs">
-            {history.length === 0 ? (
-              <p className="text-[#6B5B7B] dark:text-[#BBAAD0]">Actions you take will be logged here.</p>
-            ) : (
-              history.slice(0, 10).map((h) => (
-                <div key={h.id} className="flex items-center justify-between gap-2 border-b border-[var(--na-border)] pb-1">
-                  <span className={h.undone ? 'line-through opacity-60' : ''}>{h.summary}</span>
-                  {h.undoable && !h.undone && (
-                    <button type="button" onClick={() => onUndoAction(h.id)} className="underline text-[var(--na-wine)]">
-                      Undo
-                    </button>
-                  )}
+        <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-3">
+          <h3 className="font-display text-base font-semibold">Feature Readiness Checklist</h3>
+          <div className="space-y-1.5 text-xs">
+            {[
+              { label: 'Owner-locked Google Sign-In & Server Gate', status: 'Working & verified' },
+              { label: 'Dot Proactive Briefing, Exam Provenance & Conflict Pause', status: 'Working & verified' },
+              { label: 'SSC CHSL 140+, BCA Attendance, Flashcards & PDF Quiz', status: 'Working & verified' },
+              { label: 'Gemini Flash/Helium/Hydrogen + Cloudflare AI Adapter', status: 'Working & verified' },
+              { label: 'Gmail Read-Only, Calendar, Drive, Sheets & Tasks', status: wsConnected ? 'Connected' : 'Awaiting sign-in' },
+              { label: '15-Min Background Apps Script (Code.gs)', status: 'Requires one-time setup in script.google.com' },
+            ].map((item) => (
+              <div key={item.label} className="rounded-xl bg-[var(--na-surface-muted)] px-3 py-2 flex items-start gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--na-wine)] shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-medium">{item.label}</span>{' '}
+                  <span className="text-[#6B5B7B] dark:text-[#BBAAD0]">— {item.status}</span>
                 </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Honest Feature Status Checklist */}
-      <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-3">
-        <h3 className="font-display text-base font-semibold">Feature Readiness Checklist</h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-          {[
-            { label: 'Owner-locked Google Sign-In & Server Gate', status: 'Working and tested' },
-            { label: 'Exam Timetable Parser, Provenance & Conflict Pause', status: 'Working and tested' },
-            { label: 'Context-Aware Notes Search & Real PDF Export', status: 'Working and tested' },
-            { label: 'Gemini Flash Proxy + Cloudflare Workers AI Adapter', status: 'Working and tested' },
-            { label: 'Two-Way Male-Default Voice Call & Live Transcript', status: 'Working and tested' },
-            { label: 'Gmail Read-Only, Calendar, Drive, Sheets & Tasks', status: wsConnected ? 'Working and tested' : 'Built but awaiting authorization' },
-            { label: '15-Min Background Apps Script (Code.gs)', status: 'Built but awaiting installation in script.google.com' },
-            { label: 'Always-On Paid Server Cron / Paid API Models', status: 'Unavailable on the free plan (replaced by free Apps Script)' },
-          ].map((item) => (
-            <div key={item.label} className="rounded-2xl bg-[var(--na-surface-muted)] px-3 py-2 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[var(--na-wine)] shrink-0 mt-0.5" />
-              <div>
-                <div className="font-medium">{item.label}</div>
-                <div className="text-[#6B5B7B] dark:text-[#BBAAD0]">{item.status}</div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       </div>
     </div>

@@ -236,3 +236,41 @@
   font-size: 0.83rem;
   line-height: 1.55;
 }
+.na-tok-keyword { color: #F472B6; font-weight: 500; }
+.na-tok-string { color: #86EFAC; }
+.na-tok-number { color: #FCD34D; }
+.na-tok-comment { color: #9D8EB2; font-style: italic; }
+
+.na-math-inline {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0.08rem 0.34rem;
+  border-radius: 0.35rem;
+  background: var(--na-surface-muted);
+  color: var(--na-wine);
+}
+.na-math-block {
+  display: block;
+  margin: 0.65rem 0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--na-border);
+  background: var(--na-surface-muted);
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  overflow-x: auto;
+  text-align: center;
+}
+.na-math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.2rem;
+  line-height: 1.15;
+}
+.na-math-den {
+  border-top: 1px solid currentColor;
+  padding-top: 1px;
+}
+

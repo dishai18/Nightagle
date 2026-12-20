@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
@@ -37,8 +37,8 @@ import {
   X,
 } from 'lucide-react';
 import { parseSseBuffer } from './core/aiStream';
-import { filterAndSortChats, formatChatHistoryDate, mergeChatThreads } from './core/chatHistory';
-import { formatISTDate, formatISTDateTime, formatISTTime12, istDateTimeToISO, parseNaturalDateIST } from './core/dateParser';
+import { filterAndSortChats, formatChatHistoryDate, generateSmartChatTitle, mergeChatThreads } from './core/chatHistory';
+import { formatISTDate, formatISTDateTime, formatISTTime12, parseNaturalDateIST } from './core/dateParser';
 import {
   computeFreeMinutesTonight,
   evaluateProactiveTomorrowExamAlert,
@@ -47,10 +47,25 @@ import {
   type ParsedTimetableRow,
 } from './core/examEngine';
 import { checkCalendarSlotConflict } from './core/mailAndSecurity';
+import {
+  buildMemoryPromptSummary,
+  detectMemoryDuplicateOrConflict,
+  extractSafeMemorySuggestion,
+  isSensitiveMemoryCandidate,
+  type BackupSelection,
+  type ParsedBackupImport,
+} from './core/memoryEngine';
 import { matchNotesForSubject } from './core/notesMatcher';
-import { SANDBOX_SIMULATED_NOW_ISO, createSandboxFixtures } from './core/sandboxData';
+import { buildDotProactiveBriefing } from './core/proactiveEngine';
+import {
+  SANDBOX_FICTIONAL_EMAIL,
+  SANDBOX_SIMULATED_NOW_ISO,
+  createSandboxAcademicsData,
+  createSandboxFixtures,
+} from './core/sandboxData';
 import type {
   AIProviderConfig,
+  AcademicsWorkspaceData,
   ActionHistoryItem,
   ApplicationRecord,
   BackgroundWorkerStatus,
@@ -65,16 +80,19 @@ import type {
   NoteRecord,
   OwnerProfile,
   ReminderRecord,
+  SecurityLogEntry,
   TaskItem,
 } from './core/types';
 import {
-  OWNER_EMAIL,
   authHeaders,
   clearPrivateClientCaches,
   getAccessToken,
+  getVerifiedOwnerEmail,
   googleSignIn,
   initAuth,
+  isSessionExpired,
   logoutOwner,
+  touchSessionActivity,
 } from './services/auth';
 import {
   GoogleWorkspaceApiError,
@@ -96,19 +114,30 @@ import { extractPdfTextFromBuffer } from './services/pdfTools';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { SignedOutScreen } from './components/SignedOutScreen';
 import { ProactiveExamAlertCard } from './components/ProactiveExamAlertCard';
+import { ProactiveBriefingPanel } from './components/ProactiveBriefingPanel';
+import { NightangleLogo } from './components/NightangleLogo';
 import { VoiceCallModal } from './components/VoiceCallModal';
-import { ExamsAndTimetableView } from './components/ExamsAndTimetableView';
-import { NotesLibraryView } from './components/NotesLibraryView';
-import { PlannerAndMailView } from './components/PlannerAndMailView';
-import { MemoryAndProfileView } from './components/MemoryAndProfileView';
-import {
-  PluginsAndSettingsView,
-  type WorkspaceConnectorKey,
-  type WorkspaceConnectorState,
-} from './components/PluginsAndSettingsView';
 import { FirstRunWizardModal } from './components/FirstRunWizardModal';
 import { ChatHistoryModal } from './components/ChatHistoryModal';
 import { GroundedQuizModal, PdfViewerModal } from './components/PdfAndQuizModals';
+import { GlobalSearchModal, type SearchHit } from './components/GlobalSearchModal';
+import type { WorkspaceConnectorKey, WorkspaceConnectorState } from './components/PluginsAndSettingsView';
+
+const ExamsAndTimetableView = lazy(() =>
+  import('./components/ExamsAndTimetableView').then((m) => ({ default: m.ExamsAndTimetableView }))
+);
+const NotesLibraryView = lazy(() =>
+  import('./components/NotesLibraryView').then((m) => ({ default: m.NotesLibraryView }))
+);
+const PlannerAndMailView = lazy(() =>
+  import('./components/PlannerAndMailView').then((m) => ({ default: m.PlannerAndMailView }))
+);
+const MemoryAndProfileView = lazy(() =>
+  import('./components/MemoryAndProfileView').then((m) => ({ default: m.MemoryAndProfileView }))
+);
+const PluginsAndSettingsView = lazy(() =>
+  import('./components/PluginsAndSettingsView').then((m) => ({ default: m.PluginsAndSettingsView }))
+);
 
 type ActiveView =
   | 'chat'
@@ -123,7 +152,7 @@ type ActiveView =
 
 function createBlankProfile(): OwnerProfile {
   return {
-    ownerEmail: OWNER_EMAIL,
+    ownerEmail: '',
     preferredName: '',
     language: 'en',
     timezone: 'Asia/Kolkata',
@@ -142,6 +171,18 @@ function createBlankProfile(): OwnerProfile {
     dailyAlertLimit: 6,
     onboardingCompleted: false,
     onboardingStep: 0,
+    sessionTimeoutHours: 10,
+  };
+}
+
+function createBlankAcademicsData(): AcademicsWorkspaceData {
+  return {
+    sscChapters: [],
+    sscMocks: [],
+    bcaSubjects: [],
+    habits: [],
+    careerProjects: [],
+    scratchpad: '',
   };
 }
 
@@ -151,6 +192,7 @@ function createInitialThread(): ChatThread {
     id: `chat_${Date.now()}`,
     title: 'New conversation',
     pinned: false,
+    archived: false,
     temporary: false,
     messages: [],
     createdAtISO: now,
@@ -234,10 +276,12 @@ export default function App() {
   const [pendingContextPreview, setPendingContextPreview] = useState<{
     prompt: string;
     threadId: string;
+    userAlreadyAppended?: boolean;
   } | null>(null);
 
   // Core app state
   const [profile, setProfile] = useState<OwnerProfile>(createBlankProfile);
+  const [academicsData, setAcademicsData] = useState<AcademicsWorkspaceData>(createBlankAcademicsData);
   const [exams, setExams] = useState<ExamRecord[]>([]);
   const [reminders, setReminders] = useState<ReminderRecord[]>([]);
   const [notes, setNotes] = useState<NoteRecord[]>([]);
@@ -250,8 +294,17 @@ export default function App() {
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [customPlugins, setCustomPlugins] = useState<CustomPluginShortcut[]>([]);
   const [history, setHistory] = useState<ActionHistoryItem[]>([]);
+  const [securityLogs, setSecurityLogs] = useState<SecurityLogEntry[]>([]);
   const [mistakes, setMistakes] = useState<MistakeLogEntry[]>([]);
   const [dismissedProactiveKeys, setDismissedProactiveKeys] = useState<Set<string>>(new Set());
+  const [dismissedNudgeIds, setDismissedNudgeIds] = useState<string[]>([]);
+  const [disconnectedConnectors, setDisconnectedConnectors] = useState<WorkspaceConnectorKey[]>([]);
+  const [offlineWriteQueue, setOfflineWriteQueue] = useState<
+    Array<{ id: string; kind: 'add_task'; payload: { title: string; dueISO?: string } }>
+  >([]);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [memorySuggestionBanner, setMemorySuggestionBanner] = useState<MemoryItem | null>(null);
+  const [renderWarmNotice, setRenderWarmNotice] = useState<string | null>(null);
   const [workerStatus, setWorkerStatus] = useState<BackgroundWorkerStatus>({
     optedIn: false,
     paused: false,
@@ -267,7 +320,7 @@ export default function App() {
     activeProvider: 'gemini_flash',
     geminiModel: 'gemini-3.5-flash-lite',
     cloudflareModel: '@cf/meta/llama-3.1-8b-instruct-fast',
-    reviewContextBeforeSending: false,
+    reviewContextBeforeSending: true,
     allowGenericAiHelp: true,
     lastQuotaStatus: 'ok',
   });
@@ -292,6 +345,54 @@ export default function App() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const dictationRef = useRef<{ stop: () => void } | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const logSecurityEvent = useCallback(
+    (eventType: SecurityLogEntry['eventType'], detail: string, severity: SecurityLogEntry['severity'] = 'info') => {
+      setSecurityLogs((prev) => [
+        {
+          id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestampISO: new Date().toISOString(),
+          eventType,
+          detail,
+          severity,
+        },
+        ...prev.slice(0, 80),
+      ]);
+    },
+    []
+  );
+
+  // Ctrl+K / Cmd+K global search shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Graceful backend cold-start indicator if /api/health takes >2.5s
+  useEffect(() => {
+    let settled = false;
+    const slowTimer = window.setTimeout(() => {
+      if (!settled) setRenderWarmNotice('Waking backend service… workspace features load automatically.');
+    }, 2500);
+    fetch('/api/health')
+      .then(() => {
+        settled = true;
+        window.clearTimeout(slowTimer);
+        setRenderWarmNotice(null);
+      })
+      .catch(() => {
+        settled = true;
+        window.clearTimeout(slowTimer);
+        setRenderWarmNotice(null);
+      });
+    return () => window.clearTimeout(slowTimer);
+  }, []);
 
   const logHistory = useCallback((actionType: string, summary: string, undoable = false, payload?: Record<string, unknown>) => {
     setHistory((prev) => [
@@ -341,12 +442,14 @@ export default function App() {
     setSimulatedNowISO(fx.simulatedNowISO);
     setProfile({
       ...createBlankProfile(),
-      preferredName: 'Disha (Sandbox)',
+      ownerEmail: SANDBOX_FICTIONAL_EMAIL,
+      preferredName: 'Maya (Sandbox)',
       usualStudyHours: '7:00 PM – 10:30 PM',
-      commitments: 'Family dinner 8:30 PM – 9:15 PM',
+      commitments: 'Class 5 tutoring 4:00 PM – 5:00 PM',
       examGoals: 'BCA Sem 5 + SSC CHSL 140+ Target',
       onboardingCompleted: true,
     });
+    setAcademicsData(createSandboxAcademicsData());
     setExams(fx.exams);
     setNotes(fx.notes);
     setReminders(initialReminders);
@@ -354,8 +457,8 @@ export default function App() {
     setMails(fx.mails);
     setApplications(fx.applications);
     setTasks([
-      { id: 'sb_t1', title: 'Review SE Important Topics pp. 4-9', status: 'needsAction', examId: fx.exams[0].id },
-      { id: 'sb_t2', title: 'Confirm Acme Software interview slot (17 Dec 4 PM)', status: 'needsAction' },
+      { id: 'sb_t1', title: 'Review SE Important Topics pp. 4-9', status: 'needsAction', examId: fx.exams[0].id, priority: 'high' },
+      { id: 'sb_t2', title: 'Confirm Northstar Tech interview slot (17 Dec 4 PM)', status: 'needsAction', priority: 'medium' },
     ]);
     setMemories([
       {
@@ -442,6 +545,16 @@ export default function App() {
         if (loaded.customPlugins) setCustomPlugins(loaded.customPlugins);
         if (loaded.history) setHistory(loaded.history);
         if (loaded.mistakes) setMistakes(loaded.mistakes);
+        if (loaded.academicsData) {
+          setAcademicsData((prev) => ({
+            sscChapters: loaded.academicsData?.sscChapters || prev.sscChapters,
+            sscMocks: loaded.academicsData?.sscMocks || prev.sscMocks,
+            bcaSubjects: loaded.academicsData?.bcaSubjects || prev.bcaSubjects,
+            habits: loaded.academicsData?.habits || prev.habits,
+            careerProjects: loaded.academicsData?.careerProjects || prev.careerProjects,
+            scratchpad: loaded.academicsData?.scratchpad || prev.scratchpad,
+          }));
+        }
         if (loaded.workerStatus) {
           setWorkerStatus({ ...loaded.workerStatus, sheetId: vault.spreadsheetId, sheetUrl: vault.spreadsheetUrl });
         }
@@ -518,26 +631,61 @@ export default function App() {
     }
   }, []);
 
-  // Firebase Auth listener
+  // Firebase Auth listener & Session expiry monitor
   useEffect(() => {
     if (sandboxMode) return;
     const unsub = initAuth(
       () => {
         setNeedsAuth(false);
         setIsCheckingAuth(false);
+        logSecurityEvent('auth_success', 'Verified Google owner session initialized.');
       },
       (deniedReason) => {
-        if (deniedReason) setAuthNotice(deniedReason);
+        if (deniedReason) {
+          setAuthNotice(deniedReason);
+          logSecurityEvent('auth_denied', deniedReason, 'alert');
+        }
         setNeedsAuth(true);
         setIsCheckingAuth(false);
       }
     );
     return unsub;
-  }, [sandboxMode]);
+  }, [sandboxMode, logSecurityEvent]);
 
-  // Hydrate owner's saved chat history from private browser cache upon verified sign-in
   useEffect(() => {
     if (sandboxMode || needsAuth) return;
+    const interval = window.setInterval(() => {
+      if (isSessionExpired(profile.sessionTimeoutHours)) {
+        logSecurityEvent('session_expired', 'Owner session auto-locked after inactivity/max window.', 'warning');
+        void logoutOwner().then(() => {
+          clearPrivateClientCaches();
+          setNeedsAuth(true);
+          setAuthNotice('Your private session expired for security. Sign in again to continue.');
+        });
+      }
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, [sandboxMode, needsAuth, profile.sessionTimeoutHours, logSecurityEvent]);
+
+  // Replay offline write queue once connectivity returns
+  useEffect(() => {
+    if (!isOnline || sandboxMode || needsAuth || !getAccessToken() || offlineWriteQueue.length === 0) return;
+    const pending = [...offlineWriteQueue];
+    setOfflineWriteQueue([]);
+    pending.forEach((op) => {
+      if (op.kind === 'add_task') {
+        void createGoogleTask(op.payload).then((created) => {
+          setTasks((prev) => [created, ...prev.filter((t) => !t.id.startsWith('offline_'))]);
+        });
+      }
+    });
+  }, [isOnline, sandboxMode, needsAuth, offlineWriteQueue]);
+
+  // Hydrate owner's saved chat history & academics from private browser cache upon verified sign-in
+  useEffect(() => {
+    if (sandboxMode || needsAuth) return;
+    const verifiedEmail = getVerifiedOwnerEmail();
+    if (!verifiedEmail) return;
     try {
       const raw = localStorage.getItem('nightangle_offline_cache_v1');
       if (!raw) return;
@@ -545,46 +693,53 @@ export default function App() {
         ownerEmail?: string;
         chats?: ChatThread[];
         activeChatId?: string;
+        academicsData?: AcademicsWorkspaceData;
       };
-      if (parsed.ownerEmail !== OWNER_EMAIL || !Array.isArray(parsed.chats) || parsed.chats.length === 0) {
-        return;
+      if (parsed.ownerEmail !== verifiedEmail) return;
+      if (Array.isArray(parsed.chats) && parsed.chats.length > 0) {
+        setChats((prev) => mergeChatThreads(prev.filter((c) => c.messages.length > 0), parsed.chats!));
+        if (parsed.activeChatId && parsed.chats.some((c) => c.id === parsed.activeChatId)) {
+          setActiveChatId(parsed.activeChatId);
+        } else {
+          setActiveChatId(parsed.chats[0].id);
+        }
       }
-      setChats((prev) => mergeChatThreads(prev.filter((c) => c.messages.length > 0), parsed.chats!));
-      if (parsed.activeChatId && parsed.chats.some((c) => c.id === parsed.activeChatId)) {
-        setActiveChatId(parsed.activeChatId);
-      } else {
-        setActiveChatId(parsed.chats[0].id);
+      if (parsed.academicsData) {
+        setAcademicsData(parsed.academicsData);
       }
     } catch {
       // Ignore corrupt cache
     }
   }, [sandboxMode, needsAuth]);
 
-  // Persist signed-in owner's non-temporary chats locally so history survives refreshes even without Drive API
+  // Persist signed-in owner's non-temporary chats & academics locally so history survives refreshes
   useEffect(() => {
     if (sandboxMode || needsAuth) return;
+    const verifiedEmail = getVerifiedOwnerEmail();
+    if (!verifiedEmail) return;
     const persistent = chats.filter((c) => !c.temporary);
-    if (persistent.length === 0) return;
     try {
       localStorage.setItem(
         'nightangle_offline_cache_v1',
         JSON.stringify({
-          ownerEmail: OWNER_EMAIL,
+          ownerEmail: verifiedEmail,
           chats: persistent.slice(0, 60),
           activeChatId,
+          academicsData,
           updatedAtISO: new Date().toISOString(),
         })
       );
     } catch {
       // Ignore quota errors
     }
-  }, [sandboxMode, needsAuth, chats, activeChatId]);
+  }, [sandboxMode, needsAuth, chats, activeChatId, academicsData]);
 
   const handleSignIn = async () => {
     setIsSigningIn(true);
     setAuthNotice(null);
     try {
       await googleSignIn();
+      touchSessionActivity();
       setSandboxMode(false);
       setNeedsAuth(false);
       await syncRealWorkspaceOnSignIn();
@@ -596,6 +751,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    logSecurityEvent('auth_signout', 'Owner signed out and cleared local cached private data.');
     await logoutOwner();
     clearPrivateClientCaches();
     setSandboxMode(false);
@@ -605,6 +761,7 @@ export default function App() {
     setMemories([]);
     setCalendarEvents([]);
     setTasks([]);
+    setAcademicsData(createBlankAcademicsData());
     setChats([createInitialThread()]);
     setNeedsAuth(true);
   };
@@ -624,9 +781,10 @@ export default function App() {
       history,
       mistakes,
       workerStatus,
+      academicsData,
       updatedAtISO: new Date().toISOString(),
     }),
-    [profile, exams, reminders, notes, memories, chats, applications, mails, customPlugins, history, mistakes, workerStatus]
+    [profile, exams, reminders, notes, memories, chats, applications, mails, customPlugins, history, mistakes, workerStatus, academicsData]
   );
 
   useEffect(() => {
@@ -639,7 +797,7 @@ export default function App() {
     return () => clearTimeout(t);
   }, [sandboxMode, needsAuth, isOnline, workerStatus.sheetId, snapshot]);
 
-  // Proactive tomorrow exam alert evaluation
+  // Proactive tomorrow exam alert + Dot companion briefing evaluation
   const proactiveAlert = useMemo(
     () =>
       evaluateProactiveTomorrowExamAlert(
@@ -651,6 +809,22 @@ export default function App() {
         dismissedProactiveKeys
       ),
     [exams, notes, calendarEvents, effectiveNowISO, profile.quietHours, dismissedProactiveKeys]
+  );
+
+  const dotBriefing = useMemo(
+    () =>
+      buildDotProactiveBriefing({
+        nowISO: effectiveNowISO,
+        profile,
+        exams,
+        notes,
+        tasks,
+        calendarEvents,
+        mails,
+        applications,
+        sscMocks: academicsData.sscMocks,
+      }),
+    [effectiveNowISO, profile, exams, notes, tasks, calendarEvents, mails, applications, academicsData.sscMocks]
   );
 
   const activeChat = useMemo(
@@ -667,12 +841,13 @@ export default function App() {
   const filteredChats = useMemo(() => filterAndSortChats(chats, chatSearch), [chats, chatSearch]);
 
   const appendMessageToChat = useCallback((threadId: string, msg: ChatMessage) => {
+    touchSessionActivity();
     setChats((prev) =>
       prev.map((c) => {
         if (c.id !== threadId) return c;
         const firstUserTitle =
           c.title === 'New conversation' && msg.role === 'user'
-            ? msg.content.slice(0, 36) + (msg.content.length > 36 ? '…' : '')
+            ? generateSmartChatTitle(msg.content)
             : c.title;
         return {
           ...c,
@@ -696,26 +871,43 @@ export default function App() {
       const lower = trimmed.toLowerCase();
       const now = effectiveNowISO;
 
-      // 1. "Remember this: ..." command -> local editable memory
+      // 1. "Remember this: ..." command -> local editable memory with privacy & conflict guards
       if (/^remember\s+(this|that)\s*[:,-]?\s*/i.test(trimmed)) {
         const fact = trimmed.replace(/^remember\s+(this|that)\s*[:,-]?\s*/i, '').trim();
         if (fact) {
-          setMemories((prev) => [
-            {
-              id: `mem_${Date.now()}`,
-              key: `chat_${Date.now()}`,
-              content: fact,
-              category: 'fact',
-              source: 'Chat Remember This',
-              confidence: 'high',
-              status: 'active',
-              createdAtISO: now,
-              updatedAtISO: now,
-            },
-            ...prev,
-          ]);
+          const sens = isSensitiveMemoryCandidate(fact);
+          if (sens.sensitive) {
+            logSecurityEvent('memory_sensitive_blocked', 'Blocked storing sensitive token/ID in long-term memory.', 'warning');
+            return `${sens.reason || 'Sensitive details cannot be saved to long-term memory.'} Keep passwords, OTPs, and ID numbers outside Nightangle.`;
+          }
+          const dupCheck = detectMemoryDuplicateOrConflict(memories, fact, 'fact');
+          if (dupCheck.duplicate) {
+            return `I already remember this: **“${dupCheck.duplicate.content}”**. You can review or edit it under **Memory**.`;
+          }
+          const nowTs = new Date().toISOString();
+          setMemories((prev) => {
+            const cleaned = dupCheck.contradiction
+              ? prev.map((m) => (m.id === dupCheck.contradiction!.id ? { ...m, status: 'superseded' as const, updatedAtISO: nowTs } : m))
+              : prev;
+            return [
+              {
+                id: `mem_${Date.now()}`,
+                key: `chat_${Date.now()}`,
+                content: fact,
+                category: 'fact',
+                source: 'Chat Remember This',
+                confidence: 'high',
+                status: 'active',
+                createdAtISO: nowTs,
+                updatedAtISO: nowTs,
+              },
+              ...cleaned,
+            ];
+          });
           logHistory('memory_add', `Saved memory: "${fact.slice(0, 50)}"`);
-          return `Got it — saved to your long-term memory: **“${fact}”**. You can edit or forget it anytime under **Memory**.`;
+          return dupCheck.contradiction
+            ? `Updated your long-term memory to **“${fact}”** and marked the older conflicting entry as superseded.`
+            : `Got it — saved to your long-term memory: **“${fact}”**. You can edit or forget it anytime under **Memory**.`;
         }
       }
 
@@ -797,17 +989,17 @@ export default function App() {
 
       // 5. Privacy review gate before external AI call
       if (!skipPreview && aiConfig.reviewContextBeforeSending && aiConfig.activeProvider !== 'local_organizer_only') {
-        setPendingContextPreview({ prompt: trimmed, threadId });
+        setPendingContextPreview({ prompt: trimmed, threadId, userAlreadyAppended: true });
         return '__WAIT_FOR_PREVIEW__';
       }
 
       // 6. Call server AI proxy if signed in (or explain local-only in sandbox mode without auth token)
       if (aiConfig.activeProvider === 'local_organizer_only') {
-        return 'Nightangle is currently in **Local Organizer Only** mode (zero external AI calls). Use **Exams**, **Notes**, **Planner**, or switch to Gemini Flash / Cloudflare Workers AI in **Settings** for open-ended tutoring.';
+        return 'Nightangle is currently in **Local Organizer Only** mode (zero external AI calls). Use **Exams**, **Notes**, **Planner**, or switch to Gemini / Cloudflare Workers AI in **Settings** for open-ended tutoring.';
       }
 
       if (sandboxMode && !getAccessToken()) {
-        return `In **Sandbox Test Mode** (signed out), Nightangle runs its local date/exam/notes/conflict engine without calling your Google account or paid/external credentials.\n\n- Sign in with Google to use **Gemini Flash (${aiConfig.geminiModel})** with full study tutoring.\n- Try typing \`What should I do next?\`, \`Kal shaam 6 baje DBMS viva hai\`, or \`Remember this: SSC mock target 140+\`.`;
+        return `In **Sandbox Test Mode** (signed out), Nightangle runs its local date/exam/notes/conflict engine without calling your Google account or paid/external credentials.\n\n- Sign in with Google to use **Gemini (${aiConfig.geminiModel})** with full study tutoring.\n- Try typing \`What should I do next?\`, \`Kal shaam 6 baje DBMS viva hai\`, or \`Remember this: SSC mock target 140+\`.`;
       }
 
       const headers = await authHeaders();
@@ -816,6 +1008,7 @@ export default function App() {
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .slice(-8)
         .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      const memorySummary = thread?.temporary ? '' : buildMemoryPromptSummary(memories, 8);
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -841,6 +1034,7 @@ export default function App() {
             cloudflareModel: aiConfig.cloudflareModel,
             prompt: trimmed,
             history: historyPayload,
+            memoryContext: memorySummary,
             userName: profile.preferredName,
             language: profile.language,
             profileContext: profile.activeProfiles.join(', '),
@@ -912,22 +1106,60 @@ export default function App() {
         window.clearTimeout(stallTimer);
       }
     },
-    [effectiveNowISO, calendarEvents, profile, proactiveAlert, tasks, notes, exams, aiConfig, sandboxMode, chats, logHistory]
+    [effectiveNowISO, calendarEvents, profile, proactiveAlert, tasks, notes, exams, aiConfig, sandboxMode, chats, memories, logHistory, logSecurityEvent]
   );
 
-  const handleSendChat = async (overrideText?: string, skipPreview = false) => {
+  const handleSendChat = async (
+    overrideText?: string,
+    options: boolean | { skipPreview?: boolean; skipAppendUserMsg?: boolean; replaceFromMsgId?: string } = false
+  ) => {
+    const opts = typeof options === 'boolean' ? { skipPreview: options } : options;
+    const skipPreview = Boolean(opts.skipPreview);
+    const skipAppendUserMsg = Boolean(opts.skipAppendUserMsg);
+    const replaceFromMsgId = opts.replaceFromMsgId;
+
     const text = (overrideText ?? composerText).trim();
     if (!text || isGenerating || !activeChat) return;
 
     if (!overrideText) setComposerText('');
     const now = new Date().toISOString();
-    const userMsg: ChatMessage = {
-      id: `u_${Date.now()}`,
-      role: 'user',
-      content: text,
-      createdAtISO: now,
-    };
-    appendMessageToChat(activeChat.id, userMsg);
+
+    if (replaceFromMsgId) {
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== activeChat.id) return c;
+          const idx = c.messages.findIndex((m) => m.id === replaceFromMsgId);
+          if (idx === -1) return c;
+          const editedMsg: ChatMessage = {
+            ...c.messages[idx],
+            content: text,
+            editedAtISO: now,
+          };
+          return {
+            ...c,
+            messages: [...c.messages.slice(0, idx), editedMsg],
+            updatedAtISO: now,
+          };
+        })
+      );
+    } else if (!skipAppendUserMsg) {
+      const userMsg: ChatMessage = {
+        id: `u_${Date.now()}`,
+        role: 'user',
+        content: text,
+        createdAtISO: now,
+      };
+      appendMessageToChat(activeChat.id, userMsg);
+
+      // Offer safe memory suggestion for preferences/goals/commitments in non-temporary chats
+      if (!activeChat.temporary && !/^remember\s+(this|that)/i.test(text)) {
+        const sug = extractSafeMemorySuggestion(text, now);
+        if (sug && !detectMemoryDuplicateOrConflict(memories, sug.content, sug.category).duplicate) {
+          setMemorySuggestionBanner(sug);
+        }
+      }
+    }
+
     setIsGenerating(true);
     setStreamingState({ threadId: activeChat.id, text: '', phase: 'thinking' });
     window.setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
@@ -1163,7 +1395,7 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center nightangle-backdrop">
         <div className="flex flex-col items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#8A2D58] to-[#5E3A8C] nightangle-orb" />
+          <NightangleLogo size={42} />
           <p className="text-sm text-[#6B5B7B] dark:text-[#BBAAD0]">Checking Nightangle session…</p>
         </div>
       </div>
@@ -1218,9 +1450,7 @@ export default function App() {
             onClick={() => setActiveView('chat')}
             className="flex items-center gap-2.5 min-w-0"
           >
-            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#8A2D58] via-[#5B1D3B] to-[#3B1D5E] shrink-0 flex items-center justify-center nightangle-orb">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#FDE8F2]" />
-            </div>
+            <NightangleLogo size={32} />
             {!sidebarCollapsed && (
               <span className="font-display text-base font-semibold tracking-tight truncate">
                 Nightangle
@@ -1423,19 +1653,30 @@ export default function App() {
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => setGlobalSearchOpen(true)}
+              aria-label="Global workspace search (Ctrl+K)"
+              title="Search workspace (Ctrl+K)"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface)] text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:bg-[var(--na-surface-muted)]"
+            >
+              <Search className="w-4 h-4" />
+              <span className="hidden md:inline">Search</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setChatHistoryOpen(true)}
               aria-label={`Open chat history (${chats.length})`}
-              className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface)] text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:bg-[var(--na-surface-muted)]"
+              className="hidden sm:inline-flex min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface)] text-xs font-medium items-center justify-center gap-1.5 hover:bg-[var(--na-surface-muted)]"
             >
               <History className="w-4 h-4" />
-              <span className="hidden sm:inline">History</span>
+              <span>History</span>
             </button>
 
             <button
               type="button"
               onClick={() => setVoiceModalOpen(true)}
               aria-label="Start two-way voice call"
-              className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 rounded-xl bg-[var(--na-wine)] text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-3 rounded-xl bg-[var(--na-wine)] text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5"
             >
               <Phone className="w-4 h-4" />
               <span className="hidden sm:inline">Call</span>
@@ -1446,7 +1687,7 @@ export default function App() {
                 type="button"
                 onClick={() => setBellOpen((b) => !b)}
                 aria-label={`Notifications (${unreadBellCount} active)`}
-                className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface)] inline-flex items-center justify-center gap-1 text-xs font-medium"
+                className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface)] inline-flex items-center justify-center gap-1 text-xs font-medium"
               >
                 <Bell className="w-4 h-4" />
                 {unreadBellCount > 0 && <span className="tabular-nums text-[var(--na-wine)]">{unreadBellCount}</span>}
@@ -1555,7 +1796,7 @@ export default function App() {
               type="button"
               onClick={() => setDarkMode((d) => !d)}
               aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="min-h-[40px] min-w-[40px] rounded-xl border border-[var(--na-border)] inline-flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl border border-[var(--na-border)] inline-flex items-center justify-center"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -1564,22 +1805,22 @@ export default function App() {
               type="button"
               onClick={() => void handleSignOut()}
               aria-label="Sign out"
-              className="min-h-[40px] min-w-[40px] rounded-xl border border-[var(--na-border)] inline-flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl border border-[var(--na-border)] inline-flex items-center justify-center"
             >
               <LogOut className="w-4 h-4" />
             </button>
           </div>
         </header>
 
-        {/* Offline or Sync Status Notice */}
-        {(!isOnline || syncNotice) && (
+        {/* Offline, Render Wake, or Sync Status Notice */}
+        {(!isOnline || syncNotice || renderWarmNotice || offlineWriteQueue.length > 0) && (
           <div className="px-4 py-2 border-b border-[var(--na-border)] bg-[var(--na-surface-muted)] text-xs flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               {!isOnline && <WifiOff className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
               <span>
                 {!isOnline
-                  ? 'Offline Mode — saved notes & draft tasks remain usable and will sync on reconnect.'
-                  : syncNotice?.message}
+                  ? `Offline Mode — saved notes & draft tasks remain usable${offlineWriteQueue.length > 0 ? ` (${offlineWriteQueue.length} queued write(s) will sync on reconnect)` : ' and will sync on reconnect'}.`
+                  : renderWarmNotice || syncNotice?.message}
               </span>
               {isOnline && syncNotice?.enableUrls && syncNotice.enableUrls.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -1699,6 +1940,25 @@ export default function App() {
                   />
                 )}
 
+                {/* Dot-Like Companion Proactive Briefing */}
+                <ProactiveBriefingPanel
+                  briefing={{
+                    ...dotBriefing,
+                    nudges: dotBriefing.nudges.filter((n) => !dismissedNudgeIds.includes(n.id)),
+                  }}
+                  onActionNudge={(n) => {
+                    if (n.kind === 'exam_prep') setActiveView('exams');
+                    else if (n.kind === 'interview') setActiveView('mail');
+                    else if (n.kind === 'ssc_focus') setActiveView('exams');
+                    else if (n.kind === 'task_followup') setActiveView('today');
+                    else void handleSendChat('What should I do next?');
+                  }}
+                  onDismissNudge={(id) => setDismissedNudgeIds((prev) => [...prev, id])}
+                  onOpenWeeklyPlanInChat={() =>
+                    void handleSendChat('Build a realistic weekly progress & revision plan for my BCA exams, SSC CHSL 140+ target, and upcoming interviews.')
+                  }
+                />
+
                 {/* Welcome state if chat empty */}
                 {(!activeChat || activeChat.messages.length === 0) && (
                   <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-6 space-y-3">
@@ -1728,7 +1988,7 @@ export default function App() {
                 )}
 
                 {/* Chat Messages */}
-                {activeChat?.messages.map((msg) => (
+                {activeChat?.messages.map((msg, msgIdx) => (
                   <div
                     key={msg.id}
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -1753,8 +2013,9 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 const txt = editingMsgText.trim();
+                                const targetId = msg.id;
                                 setEditingMsgId(null);
-                                if (txt) void handleSendChat(txt);
+                                if (txt) void handleSendChat(txt, { replaceFromMsgId: targetId });
                               }}
                               className="px-3 py-1 rounded-lg bg-white text-[#5B1D3B] font-medium"
                             >
@@ -1770,12 +2031,15 @@ export default function App() {
                           </div>
                         </div>
                       ) : msg.role === 'user' ? (
-                        <div className="text-[15px] whitespace-pre-wrap">{msg.content}</div>
+                        <div className="text-[15px] whitespace-pre-wrap">
+                          {msg.content}
+                          {msg.editedAtISO && <span className="ml-1.5 text-[10px] opacity-70">(edited)</span>}
+                        </div>
                       ) : (
                         <MarkdownRenderer content={msg.content} />
                       )}
 
-                      <div className={`mt-2 flex items-center gap-2 text-[11px] opacity-75`}>
+                      <div className="mt-2 flex flex-wrap items-center gap-2.5 text-[11px] opacity-75">
                         <button
                           type="button"
                           onClick={() => void navigator.clipboard.writeText(msg.content)}
@@ -1802,10 +2066,19 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              const lastUser = [...(activeChat?.messages || [])]
+                              const precedingUser = [...(activeChat?.messages.slice(0, msgIdx) || [])]
                                 .reverse()
                                 .find((m) => m.role === 'user');
-                              if (lastUser) void handleSendChat(lastUser.content);
+                              if (!precedingUser) return;
+                              const userIdx = activeChat.messages.findIndex((m) => m.id === precedingUser.id);
+                              setChats((prev) =>
+                                prev.map((c) =>
+                                  c.id === activeChat.id
+                                    ? { ...c, messages: c.messages.slice(0, userIdx + 1) }
+                                    : c
+                                )
+                              );
+                              void handleSendChat(precedingUser.content, { skipPreview: true, skipAppendUserMsg: true });
                             }}
                             className="inline-flex items-center gap-1 hover:opacity-100"
                           >
@@ -1813,6 +2086,23 @@ export default function App() {
                             <span>Regenerate</span>
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChats((prev) =>
+                              prev.map((c) =>
+                                c.id === activeChat.id
+                                  ? { ...c, messages: c.messages.filter((m) => m.id !== msg.id) }
+                                  : c
+                              )
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 hover:opacity-100"
+                          aria-label="Delete message"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1861,44 +2151,98 @@ export default function App() {
               </div>
             )}
 
-            {activeView === 'today' && (
-              <div className="space-y-5">
-                <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-3">
-                  <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0] tabular-nums">
-                    {formatISTDateTime(effectiveNowISO)} · {profile.timezone}
-                  </div>
-                  <h2 className="font-display text-xl font-semibold">Morning Agenda & Evening Review</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-                    <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3.5">
-                      <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">Upcoming Exams</div>
-                      <div className="font-display text-2xl font-semibold tabular-nums mt-1">{exams.length}</div>
+            <Suspense fallback={<div className="p-6 text-sm text-[#6B5B7B] dark:text-[#BBAAD0]">Loading workspace module…</div>}>
+              {activeView === 'today' && (
+                <div className="space-y-5">
+                  <div className="rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-5 space-y-3">
+                    <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0] tabular-nums">
+                      {formatISTDateTime(effectiveNowISO)} · {profile.timezone}
                     </div>
-                    <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3.5">
-                      <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">Open Tasks</div>
-                      <div className="font-display text-2xl font-semibold tabular-nums mt-1">
-                        {tasks.filter((t) => t.status === 'needsAction').length}
+                    <h2 className="font-display text-xl font-semibold">Morning Agenda & Evening Review</h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                      <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3.5">
+                        <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">Upcoming Exams</div>
+                        <div className="font-display text-2xl font-semibold tabular-nums mt-1">{exams.length}</div>
+                      </div>
+                      <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3.5">
+                        <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">Open Tasks</div>
+                        <div className="font-display text-2xl font-semibold tabular-nums mt-1">
+                          {tasks.filter((t) => t.status === 'needsAction').length}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3.5">
+                        <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">Urgent Mail</div>
+                        <div className="font-display text-2xl font-semibold tabular-nums mt-1">
+                          {mails.filter((m) => m.priority === 'urgent' && !m.reviewed).length}
+                        </div>
                       </div>
                     </div>
-                    <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3.5">
-                      <div className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">Urgent Mail</div>
-                      <div className="font-display text-2xl font-semibold tabular-nums mt-1">
-                        {mails.filter((m) => m.priority === 'urgent' && !m.reviewed).length}
-                      </div>
-                    </div>
                   </div>
+                  <PlannerAndMailView
+                    mode="today"
+                    nowISO={effectiveNowISO}
+                    events={calendarEvents}
+                    tasks={tasks}
+                    mails={mails}
+                    applications={applications}
+                    academics={academicsData}
+                    onUpdateAcademics={setAcademicsData}
+                    onRefreshWorkspaceMailAndCal={syncRealWorkspaceOnSignIn}
+                    onScheduleEventWithPreview={(p) => setPendingSchedule(p)}
+                    onAddTask={(title, dueISO) => {
+                      if (sandboxMode || !getAccessToken()) {
+                        setTasks((prev) => [...prev, { id: `t_${Date.now()}`, title, dueISO, status: 'needsAction' }]);
+                      } else if (!isOnline) {
+                        const tmpId = `offline_t_${Date.now()}`;
+                        setTasks((prev) => [...prev, { id: tmpId, title, dueISO, status: 'needsAction' }]);
+                        setOfflineWriteQueue((prev) => [...prev, { id: tmpId, kind: 'add_task', payload: { title, dueISO } }]);
+                      } else {
+                        void createGoogleTask({ title, dueISO }).then((t) => setTasks((prev) => [...prev, t]));
+                      }
+                    }}
+                    onToggleTask={(taskId) => {
+                      const target = tasks.find((t) => t.id === taskId);
+                      if (!target) return;
+                      const nextDone = target.status !== 'completed';
+                      setTasks((prev) =>
+                        prev.map((t) => (t.id === taskId ? { ...t, status: nextDone ? 'completed' : 'needsAction' } : t))
+                      );
+                      if (!sandboxMode && getAccessToken() && isOnline) {
+                        void toggleGoogleTaskStatus(taskId, nextDone);
+                      }
+                    }}
+                    onMarkMailReviewed={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
+                    onSnoozeMail={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
+                    onAddApplication={(a) => setApplications((prev) => [a, ...prev])}
+                    onUpdateApplication={(a) => setApplications((prev) => prev.map((x) => (x.id === a.id ? a : x)))}
+                    onDeleteApplication={(id) => setApplications((prev) => prev.filter((x) => x.id !== id))}
+                    onAskAiHelper={(prompt) => {
+                      setActiveView('chat');
+                      void handleSendChat(prompt);
+                    }}
+                  />
                 </div>
+              )}
+
+              {activeView === 'planner' && (
                 <PlannerAndMailView
-                  mode="today"
+                  mode="planner"
                   nowISO={effectiveNowISO}
                   events={calendarEvents}
                   tasks={tasks}
                   mails={mails}
                   applications={applications}
+                  academics={academicsData}
+                  onUpdateAcademics={setAcademicsData}
                   onRefreshWorkspaceMailAndCal={syncRealWorkspaceOnSignIn}
                   onScheduleEventWithPreview={(p) => setPendingSchedule(p)}
                   onAddTask={(title, dueISO) => {
                     if (sandboxMode || !getAccessToken()) {
                       setTasks((prev) => [...prev, { id: `t_${Date.now()}`, title, dueISO, status: 'needsAction' }]);
+                    } else if (!isOnline) {
+                      const tmpId = `offline_t_${Date.now()}`;
+                      setTasks((prev) => [...prev, { id: tmpId, title, dueISO, status: 'needsAction' }]);
+                      setOfflineWriteQueue((prev) => [...prev, { id: tmpId, kind: 'add_task', payload: { title, dueISO } }]);
                     } else {
                       void createGoogleTask({ title, dueISO }).then((t) => setTasks((prev) => [...prev, t]));
                     }
@@ -1910,239 +2254,288 @@ export default function App() {
                     setTasks((prev) =>
                       prev.map((t) => (t.id === taskId ? { ...t, status: nextDone ? 'completed' : 'needsAction' } : t))
                     );
-                    if (!sandboxMode && getAccessToken()) {
-                      void toggleGoogleTaskStatus(taskId, nextDone);
-                    }
+                    if (!sandboxMode && getAccessToken() && isOnline) void toggleGoogleTaskStatus(taskId, nextDone);
                   }}
                   onMarkMailReviewed={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
                   onSnoozeMail={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
                   onAddApplication={(a) => setApplications((prev) => [a, ...prev])}
+                  onUpdateApplication={(a) => setApplications((prev) => prev.map((x) => (x.id === a.id ? a : x)))}
+                  onDeleteApplication={(id) => setApplications((prev) => prev.filter((x) => x.id !== id))}
+                  onAskAiHelper={(prompt) => {
+                    setActiveView('chat');
+                    void handleSendChat(prompt);
+                  }}
                 />
-              </div>
-            )}
+              )}
 
-            {activeView === 'planner' && (
-              <PlannerAndMailView
-                mode="planner"
-                nowISO={effectiveNowISO}
-                events={calendarEvents}
-                tasks={tasks}
-                mails={mails}
-                applications={applications}
-                onRefreshWorkspaceMailAndCal={syncRealWorkspaceOnSignIn}
-                onScheduleEventWithPreview={(p) => setPendingSchedule(p)}
-                onAddTask={(title, dueISO) => {
-                  if (sandboxMode || !getAccessToken()) {
-                    setTasks((prev) => [...prev, { id: `t_${Date.now()}`, title, dueISO, status: 'needsAction' }]);
-                  } else {
-                    void createGoogleTask({ title, dueISO }).then((t) => setTasks((prev) => [...prev, t]));
-                  }
-                }}
-                onToggleTask={(taskId) => {
-                  const target = tasks.find((t) => t.id === taskId);
-                  if (!target) return;
-                  const nextDone = target.status !== 'completed';
-                  setTasks((prev) =>
-                    prev.map((t) => (t.id === taskId ? { ...t, status: nextDone ? 'completed' : 'needsAction' } : t))
-                  );
-                  if (!sandboxMode && getAccessToken()) void toggleGoogleTaskStatus(taskId, nextDone);
-                }}
-                onMarkMailReviewed={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
-                onSnoozeMail={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
-                onAddApplication={(a) => setApplications((prev) => [a, ...prev])}
-              />
-            )}
-
-            {activeView === 'exams' && (
-              <ExamsAndTimetableView
-                exams={exams}
-                reminders={reminders}
-                notes={notes}
-                nowISO={effectiveNowISO}
-                onAddParsedExams={(rows: ParsedTimetableRow[], srcLabel, srcType) => {
-                  let nextExams = [...exams];
-                  let nextRems = [...reminders];
-                  const sourceId = `${srcType}_${Date.now()}`;
-                  for (const row of rows) {
-                    const matched = matchNotesForSubject(notes, row.subject, {
-                      course: row.course,
-                      semester: row.semester,
-                    });
-                    const rec: ExamRecord = {
-                      id: `ex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                      course: row.course,
-                      semester: row.semester,
-                      subject: row.subject,
-                      aliases: [],
-                      kind: row.kind,
-                      dateISO: row.dateISO,
-                      startTime: row.startTime,
-                      isDateOnly: row.isDateOnly,
-                      location: row.location,
-                      sourceId,
-                      sourceType: srcType,
-                      sourceLabel: srcLabel,
-                      excerpt: row.excerpt,
-                      lastVerifiedAtISO: effectiveNowISO,
-                      confirmationState: row.ambiguous ? 'unconfirmed' : 'confirmed',
-                      linkedNoteIds: matched.map((m) => m.note.id),
-                      remindersEnabled: true,
-                      revision: 1,
-                    };
-                    const merged = mergeOrUpdateExam(nextExams, rec);
-                    nextExams = merged.exams;
-                    const stored = nextExams.find((e) => e.subject === rec.subject) || rec;
-                    nextRems = generateSpacedRemindersForExam(stored, nextRems, notes, effectiveNowISO);
-                  }
-                  setExams(nextExams);
-                  setReminders(nextRems);
-                  logHistory('exam_import', `Added/updated ${rows.length} exam record(s) from ${srcLabel}`);
-                }}
-                onRescheduleExam={handleRescheduleExam}
-                onResolveConflict={(examId, dateISO, startTime) => {
-                  handleRescheduleExam(examId, dateISO, startTime);
-                }}
-                onToggleExamReminders={(examId) => {
-                  setExams((prev) =>
-                    prev.map((e) => (e.id === examId ? { ...e, remindersEnabled: !e.remindersEnabled } : e))
-                  );
-                }}
-                onDeleteExam={(examId) => {
-                  setExams((prev) => prev.filter((e) => e.id !== examId));
-                  setReminders((prev) => prev.filter((r) => r.examId !== examId));
-                }}
-                onOpenNote={(note) => setActivePdfNote(note)}
-              />
-            )}
-
-            {activeView === 'notes' && (
-              <NotesLibraryView
-                notes={notes}
-                exams={exams}
-                onAddNote={(note, linkExamId) => {
-                  setNotes((prev) => [note, ...prev]);
-                  if (linkExamId) {
+              {activeView === 'exams' && (
+                <ExamsAndTimetableView
+                  exams={exams}
+                  reminders={reminders}
+                  notes={notes}
+                  academics={academicsData}
+                  mistakes={mistakes}
+                  nowISO={effectiveNowISO}
+                  onAddParsedExams={(rows: ParsedTimetableRow[], srcLabel, srcType) => {
+                    let nextExams = [...exams];
+                    let nextRems = [...reminders];
+                    const sourceId = `${srcType}_${Date.now()}`;
+                    for (const row of rows) {
+                      const matched = matchNotesForSubject(notes, row.subject, {
+                        course: row.course,
+                        semester: row.semester,
+                      });
+                      const rec: ExamRecord = {
+                        id: `ex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                        course: row.course,
+                        semester: row.semester,
+                        subject: row.subject,
+                        aliases: [],
+                        kind: row.kind,
+                        dateISO: row.dateISO,
+                        startTime: row.startTime,
+                        isDateOnly: row.isDateOnly,
+                        location: row.location,
+                        sourceId,
+                        sourceType: srcType,
+                        sourceLabel: srcLabel,
+                        excerpt: row.excerpt,
+                        lastVerifiedAtISO: effectiveNowISO,
+                        confirmationState: row.ambiguous ? 'unconfirmed' : 'confirmed',
+                        linkedNoteIds: matched.map((m) => m.note.id),
+                        remindersEnabled: true,
+                        revision: 1,
+                      };
+                      const merged = mergeOrUpdateExam(nextExams, rec);
+                      nextExams = merged.exams;
+                      const stored = nextExams.find((e) => e.subject === rec.subject) || rec;
+                      nextRems = generateSpacedRemindersForExam(stored, nextRems, notes, effectiveNowISO);
+                    }
+                    setExams(nextExams);
+                    setReminders(nextRems);
+                    logHistory('exam_import', `Added/updated ${rows.length} exam record(s) from ${srcLabel}`);
+                  }}
+                  onRescheduleExam={handleRescheduleExam}
+                  onResolveConflict={(examId, dateISO, startTime) => {
+                    handleRescheduleExam(examId, dateISO, startTime);
+                  }}
+                  onToggleExamReminders={(examId) => {
                     setExams((prev) =>
-                      prev.map((ex) =>
-                        ex.id === linkExamId
-                          ? { ...ex, linkedNoteIds: [...new Set([...ex.linkedNoteIds, note.id])] }
-                          : ex
-                      )
+                      prev.map((e) => (e.id === examId ? { ...e, remindersEnabled: !e.remindersEnabled } : e))
                     );
-                  }
-                }}
-                onUpdateNote={(updated) => setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)))}
-                onOpenNoteModal={(note) => setActivePdfNote(note)}
-                onGenerateQuizFromNote={(note) => setActiveQuizNote(note)}
-              />
-            )}
+                  }}
+                  onDeleteExam={(examId) => {
+                    setExams((prev) => prev.filter((e) => e.id !== examId));
+                    setReminders((prev) => prev.filter((r) => r.examId !== examId));
+                  }}
+                  onOpenNote={(note) => setActivePdfNote(note)}
+                  onUpdateAcademics={setAcademicsData}
+                  onAddMistake={(entry) => setMistakes((prev) => [entry, ...prev])}
+                  onDeleteMistake={(id) => setMistakes((prev) => prev.filter((m) => m.id !== id))}
+                />
+              )}
 
-            {activeView === 'mail' && (
-              <PlannerAndMailView
-                mode="mail"
-                nowISO={effectiveNowISO}
-                events={calendarEvents}
-                tasks={tasks}
-                mails={mails}
-                applications={applications}
-                onRefreshWorkspaceMailAndCal={syncRealWorkspaceOnSignIn}
-                onScheduleEventWithPreview={(p) => setPendingSchedule(p)}
-                onAddTask={(title, dueISO) => {
-                  if (sandboxMode || !getAccessToken()) {
-                    setTasks((prev) => [...prev, { id: `t_${Date.now()}`, title, dueISO, status: 'needsAction' }]);
-                  } else {
-                    void createGoogleTask({ title, dueISO }).then((t) => setTasks((prev) => [...prev, t]));
-                  }
-                }}
-                onToggleTask={(taskId) => {
-                  const target = tasks.find((t) => t.id === taskId);
-                  if (!target) return;
-                  const nextDone = target.status !== 'completed';
-                  setTasks((prev) =>
-                    prev.map((t) => (t.id === taskId ? { ...t, status: nextDone ? 'completed' : 'needsAction' } : t))
-                  );
-                }}
-                onMarkMailReviewed={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
-                onSnoozeMail={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
-                onAddApplication={(a) => setApplications((prev) => [a, ...prev])}
-              />
-            )}
+              {activeView === 'notes' && (
+                <NotesLibraryView
+                  notes={notes}
+                  exams={exams}
+                  onAddNote={(note, linkExamId) => {
+                    setNotes((prev) => [note, ...prev]);
+                    if (linkExamId) {
+                      setExams((prev) =>
+                        prev.map((ex) =>
+                          ex.id === linkExamId
+                            ? { ...ex, linkedNoteIds: [...new Set([...ex.linkedNoteIds, note.id])] }
+                            : ex
+                        )
+                      );
+                    }
+                  }}
+                  onUpdateNote={(updated) => setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)))}
+                  onDeleteNote={(noteId) => {
+                    setNotes((prev) => prev.filter((n) => n.id !== noteId));
+                    setExams((prev) =>
+                      prev.map((ex) => ({
+                        ...ex,
+                        linkedNoteIds: ex.linkedNoteIds.filter((id) => id !== noteId),
+                      }))
+                    );
+                  }}
+                  onOpenNoteModal={(note) => setActivePdfNote(note)}
+                  onGenerateQuizFromNote={(note) => setActiveQuizNote(note)}
+                />
+              )}
 
-            {activeView === 'memory' && (
-              <MemoryAndProfileView
-                profile={profile}
-                memories={memories}
-                onUpdateProfile={setProfile}
-                onAddMemory={(item) => {
-                  const now = new Date().toISOString();
-                  setMemories((prev) => [{ ...item, id: `mem_${Date.now()}`, createdAtISO: now, updatedAtISO: now }, ...prev]);
-                }}
-                onApproveMemory={(id) =>
-                  setMemories((prev) => prev.map((m) => (m.id === id ? { ...m, status: 'active' } : m)))
-                }
-                onDeleteMemory={(id) => setMemories((prev) => prev.filter((m) => m.id !== id))}
-                onImportMemories={(items) => setMemories((prev) => [...items, ...prev])}
-                exportSnapshotJson={JSON.stringify(snapshot, null, 2)}
-              />
-            )}
+              {activeView === 'mail' && (
+                <PlannerAndMailView
+                  mode="mail"
+                  nowISO={effectiveNowISO}
+                  events={calendarEvents}
+                  tasks={tasks}
+                  mails={mails}
+                  applications={applications}
+                  academics={academicsData}
+                  onUpdateAcademics={setAcademicsData}
+                  onRefreshWorkspaceMailAndCal={syncRealWorkspaceOnSignIn}
+                  onScheduleEventWithPreview={(p) => setPendingSchedule(p)}
+                  onAddTask={(title, dueISO) => {
+                    if (sandboxMode || !getAccessToken()) {
+                      setTasks((prev) => [...prev, { id: `t_${Date.now()}`, title, dueISO, status: 'needsAction' }]);
+                    } else if (!isOnline) {
+                      const tmpId = `offline_t_${Date.now()}`;
+                      setTasks((prev) => [...prev, { id: tmpId, title, dueISO, status: 'needsAction' }]);
+                      setOfflineWriteQueue((prev) => [...prev, { id: tmpId, kind: 'add_task', payload: { title, dueISO } }]);
+                    } else {
+                      void createGoogleTask({ title, dueISO }).then((t) => setTasks((prev) => [...prev, t]));
+                    }
+                  }}
+                  onToggleTask={(taskId) => {
+                    const target = tasks.find((t) => t.id === taskId);
+                    if (!target) return;
+                    const nextDone = target.status !== 'completed';
+                    setTasks((prev) =>
+                      prev.map((t) => (t.id === taskId ? { ...t, status: nextDone ? 'completed' : 'needsAction' } : t))
+                    );
+                  }}
+                  onMarkMailReviewed={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
+                  onSnoozeMail={(id) => setMails((prev) => prev.map((m) => (m.id === id ? { ...m, reviewed: true } : m)))}
+                  onAddApplication={(a) => setApplications((prev) => [a, ...prev])}
+                  onUpdateApplication={(a) => setApplications((prev) => prev.map((x) => (x.id === a.id ? a : x)))}
+                  onDeleteApplication={(id) => setApplications((prev) => prev.filter((x) => x.id !== id))}
+                  onAskAiHelper={(prompt) => {
+                    setActiveView('chat');
+                    void handleSendChat(prompt);
+                  }}
+                />
+              )}
 
-            {(activeView === 'plugins' || activeView === 'settings') && (
-              <PluginsAndSettingsView
-                tab={activeView}
-                profile={profile}
-                aiConfig={aiConfig}
-                workerStatus={workerStatus}
-                customPlugins={customPlugins}
-                history={history}
-                exportSnapshotJson={JSON.stringify(snapshot, null, 2)}
-                connectorStates={connectorStates}
-                onRetryWorkspaceSync={() => void syncRealWorkspaceOnSignIn()}
-                onUpdateProfile={setProfile}
-                onUpdateAiConfig={setAiConfig}
-                onUpdateWorkerStatus={setWorkerStatus}
-                onAddPlugin={(p) => setCustomPlugins((prev) => [p, ...prev])}
-                onTogglePlugin={(id) =>
-                  setCustomPlugins((prev) => prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p)))
-                }
-                onDeletePlugin={(id) => setCustomPlugins((prev) => prev.filter((p) => p.id !== id))}
-                onSendTestToMyself={() => {
-                  const now = new Date().toISOString();
-                  setReminders((prev) => [
-                    {
-                      id: `rem_test_${Date.now()}`,
-                      examId: exams[0]?.id || 'test',
-                      subject: 'Self-Test Alert',
-                      windowType: 'custom',
-                      scheduledAtISO: now,
-                      title: 'Nightangle Test Delivery',
-                      message: `Verified in-app delivery to ${OWNER_EMAIL}. For closed-app email delivery, run testRun() in Apps Script.`,
-                      dedupKey: `test_${Date.now()}`,
-                      status: 'delivered',
-                      sourceId: 'manual_test',
-                      sourceLabel: 'User Click Test',
-                      excerpt: 'Manual Send test to myself click',
-                      occurrence: now.slice(0, 10),
-                      revision: 1,
-                      channelsDelivered: ['timeline'],
-                      createdAtISO: now,
-                      updatedAtISO: now,
-                    },
-                    ...prev,
-                  ]);
-                  setBellOpen(true);
-                }}
-                onUndoAction={(historyId) => {
-                  const h = history.find((x) => x.id === historyId);
-                  if (!h || h.undone) return;
-                  if (h.actionType === 'calendar_schedule' && h.payload?.eventId) {
-                    setCalendarEvents((prev) => prev.filter((e) => e.id !== h.payload!.eventId));
+              {activeView === 'memory' && (
+                <MemoryAndProfileView
+                  profile={profile}
+                  memories={memories}
+                  onUpdateProfile={setProfile}
+                  onAddMemory={(item) => {
+                    const now = new Date().toISOString();
+                    setMemories((prev) => [{ ...item, id: `mem_${Date.now()}`, createdAtISO: now, updatedAtISO: now }, ...prev]);
+                  }}
+                  onEditMemory={(id, content, category) => {
+                    const now = new Date().toISOString();
+                    setMemories((prev) =>
+                      prev.map((m) => (m.id === id ? { ...m, content, category, updatedAtISO: now } : m))
+                    );
+                  }}
+                  onApproveMemory={(id) =>
+                    setMemories((prev) => prev.map((m) => (m.id === id ? { ...m, status: 'active' } : m)))
                   }
-                  setHistory((prev) => prev.map((x) => (x.id === historyId ? { ...x, undone: true } : x)));
-                }}
-                onRunResearchTool={handleRunResearchTool}
-                onRunWeatherTool={handleRunWeatherTool}
-              />
-            )}
+                  onDeleteMemory={(id) => setMemories((prev) => prev.filter((m) => m.id !== id))}
+                  onImportBackup={(parsed: ParsedBackupImport, sel: BackupSelection) => {
+                    if (sel.memories && parsed.memories.length > 0) {
+                      setMemories((prev) => [...parsed.memories, ...prev]);
+                    }
+                    if (sel.chats && parsed.chats.length > 0) {
+                      setChats((prev) => mergeChatThreads(prev, parsed.chats));
+                    }
+                    if (sel.tasks && parsed.tasks.length > 0) {
+                      setTasks((prev) => [...parsed.tasks, ...prev]);
+                    }
+                    if (sel.academics && parsed.academicsData) {
+                      setAcademicsData(parsed.academicsData);
+                    }
+                    if (sel.profile && parsed.profile) {
+                      setProfile(parsed.profile);
+                    }
+                    logHistory('backup_restore', 'Restored selected workspace backup sections.');
+                  }}
+                  buildExportSnapshotJson={(sel: BackupSelection) =>
+                    JSON.stringify(
+                      {
+                        exportedAtISO: new Date().toISOString(),
+                        ...(sel.profile ? { profile } : {}),
+                        ...(sel.memories ? { memories } : {}),
+                        ...(sel.chats ? { chats: chats.filter((c) => !c.temporary) } : {}),
+                        ...(sel.tasks ? { tasks } : {}),
+                        ...(sel.academics ? { exams, notes, mistakes, academicsData } : {}),
+                      },
+                      null,
+                      2
+                    )
+                  }
+                />
+              )}
+
+              {(activeView === 'plugins' || activeView === 'settings') && (
+                <PluginsAndSettingsView
+                  tab={activeView}
+                  profile={profile}
+                  aiConfig={aiConfig}
+                  workerStatus={workerStatus}
+                  customPlugins={customPlugins}
+                  history={history}
+                  securityLogs={securityLogs}
+                  exportSnapshotJson={JSON.stringify(snapshot, null, 2)}
+                  connectorStates={connectorStates}
+                  disconnectedConnectors={disconnectedConnectors}
+                  onToggleConnectorConnection={(key) => {
+                    setDisconnectedConnectors((prev) =>
+                      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+                    );
+                    logSecurityEvent('connector_toggled', `Toggled ${key} connector visibility.`, 'info');
+                  }}
+                  onRetryWorkspaceSync={() => void syncRealWorkspaceOnSignIn()}
+                  onUpdateProfile={setProfile}
+                  onUpdateAiConfig={setAiConfig}
+                  onUpdateWorkerStatus={setWorkerStatus}
+                  onAddPlugin={(p) => setCustomPlugins((prev) => [p, ...prev])}
+                  onTogglePlugin={(id) =>
+                    setCustomPlugins((prev) => prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p)))
+                  }
+                  onDeletePlugin={(id) => setCustomPlugins((prev) => prev.filter((p) => p.id !== id))}
+                  onSendTestToMyself={() => {
+                    const now = new Date().toISOString();
+                    const verifiedOwner = getVerifiedOwnerEmail() || 'your verified account';
+                    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                      new Notification('Nightangle Test Delivery', {
+                        body: `Verified delivery channel for ${verifiedOwner}.`,
+                        icon: '/icon.svg',
+                      });
+                    }
+                    setReminders((prev) => [
+                      {
+                        id: `rem_test_${Date.now()}`,
+                        examId: exams[0]?.id || 'test',
+                        subject: 'Self-Test Alert',
+                        windowType: 'custom',
+                        scheduledAtISO: now,
+                        title: 'Nightangle Test Delivery',
+                        message: `Verified in-app delivery to ${verifiedOwner}. For closed-app email delivery, run testRun() in Apps Script.`,
+                        dedupKey: `test_${Date.now()}`,
+                        status: 'delivered',
+                        sourceId: 'manual_test',
+                        sourceLabel: 'User Click Test',
+                        excerpt: 'Manual Send test to myself click',
+                        occurrence: now.slice(0, 10),
+                        revision: 1,
+                        channelsDelivered: ['timeline'],
+                        createdAtISO: now,
+                        updatedAtISO: now,
+                      },
+                      ...prev,
+                    ]);
+                    setBellOpen(true);
+                  }}
+                  onUndoAction={(historyId) => {
+                    const h = history.find((x) => x.id === historyId);
+                    if (!h || h.undone) return;
+                    if (h.actionType === 'calendar_schedule' && h.payload?.eventId) {
+                      setCalendarEvents((prev) => prev.filter((e) => e.id !== h.payload!.eventId));
+                    }
+                    setHistory((prev) => prev.map((x) => (x.id === historyId ? { ...x, undone: true } : x)));
+                  }}
+                  onRunResearchTool={handleRunResearchTool}
+                  onRunWeatherTool={handleRunWeatherTool}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
 
@@ -2150,6 +2543,32 @@ export default function App() {
         {activeView === 'chat' && (
           <div className="shrink-0 border-t border-[var(--na-border)] bg-[var(--na-surface)]/92 backdrop-blur-md px-3 sm:px-6 py-2.5">
             <div className="max-w-4xl mx-auto relative">
+              {memorySuggestionBanner && (
+                <div className="mb-2 rounded-2xl border border-[var(--na-border)] bg-[var(--na-blush)]/60 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[#1C1426] dark:text-[#F4EFF9]">
+                    Save to memory? <strong>“{memorySuggestionBanner.content}”</strong>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemories((prev) => [{ ...memorySuggestionBanner, status: 'active' }, ...prev]);
+                        setMemorySuggestionBanner(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[var(--na-wine)] text-white font-medium"
+                    >
+                      Save Memory
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMemorySuggestionBanner(null)}
+                      className="px-2 py-1 rounded-lg border border-[var(--na-border)]"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
               {composerMenuOpen && (
                 <div
                   role="menu"
@@ -2261,7 +2680,7 @@ export default function App() {
                       void handleSendChat();
                     }
                   }}
-                  placeholder="Ask Nightangle anything…"
+                  placeholder="Ask Nightangle…"
                   aria-label="Message Nightangle"
                   className="flex-1 min-h-[44px] max-h-36 rounded-2xl border border-[var(--na-border)] bg-[var(--na-canvas)] px-3.5 py-2.5 text-[15px] leading-snug resize-none"
                 />
@@ -2360,6 +2779,9 @@ export default function App() {
         onTogglePin={(chatId) =>
           setChats((prev) => prev.map((x) => (x.id === chatId ? { ...x, pinned: !x.pinned } : x)))
         }
+        onToggleArchive={(chatId) =>
+          setChats((prev) => prev.map((x) => (x.id === chatId ? { ...x, archived: !x.archived } : x)))
+        }
         onRenameChat={(chatId, newTitle) =>
           setChats((prev) => prev.map((x) => (x.id === chatId ? { ...x, title: newTitle } : x)))
         }
@@ -2367,6 +2789,35 @@ export default function App() {
           const remaining = chats.filter((x) => x.id !== chatId);
           setChats(remaining);
           if (activeChatId === chatId && remaining[0]) setActiveChatId(remaining[0].id);
+        }}
+      />
+
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        onClose={() => setGlobalSearchOpen(false)}
+        chats={chats}
+        notes={notes}
+        exams={exams}
+        tasks={tasks}
+        applications={applications}
+        memories={memories}
+        onNavigateHit={(hit: SearchHit) => {
+          if (hit.kind === 'chat') {
+            setActiveChatId(hit.targetId);
+            setActiveView('chat');
+          } else if (hit.kind === 'note') {
+            const target = notes.find((n) => n.id === hit.targetId);
+            setActiveView('notes');
+            if (target) setActivePdfNote(target);
+          } else if (hit.kind === 'exam') {
+            setActiveView('exams');
+          } else if (hit.kind === 'task') {
+            setActiveView('today');
+          } else if (hit.kind === 'application') {
+            setActiveView('mail');
+          } else if (hit.kind === 'memory') {
+            setActiveView('memory');
+          }
         }}
       />
 
@@ -2384,7 +2835,7 @@ export default function App() {
               <div><strong>Event:</strong> {pendingSchedule.title}</div>
               <div className="tabular-nums"><strong>Local Date & Time:</strong> {formatISTDateTime(pendingSchedule.startISO)}</div>
               <div className="tabular-nums"><strong>Duration:</strong> {pendingSchedule.durationMinutes} minutes</div>
-              <div><strong>Calendar:</strong> Primary ({OWNER_EMAIL})</div>
+              <div><strong>Calendar:</strong> Primary ({getVerifiedOwnerEmail() || 'Primary owner'})</div>
               <div><strong>Participants:</strong> Only you</div>
             </div>
             <div className="flex justify-end gap-2">
@@ -2419,7 +2870,10 @@ export default function App() {
           <div className="w-full max-w-md rounded-3xl border border-[var(--na-border)] bg-[var(--na-surface)] p-6 space-y-4 shadow-xl text-sm">
             <h2 className="font-display text-lg font-semibold">Review What Leaves Nightangle</h2>
             <p className="text-xs text-[#6B5B7B] dark:text-[#BBAAD0]">
-              Provider: <strong>{aiConfig.activeProvider}</strong>. No private Gmail, Drive files, or personal identifiers are included.
+              Provider: <strong>{aiConfig.activeProvider}</strong> ({aiConfig.geminiModel}).{' '}
+              {activeChat?.temporary
+                ? 'Temporary chat: zero long-term memories attached.'
+                : `${memories.filter((m) => m.status === 'active').slice(0, 8).length} active memory items included. No raw Gmail or Drive files leave Nightangle.`}
             </p>
             <div className="rounded-2xl bg-[var(--na-surface-muted)] p-3 text-xs whitespace-pre-wrap">
               {pendingContextPreview.prompt}
@@ -2427,7 +2881,10 @@ export default function App() {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPendingContextPreview(null)}
+                onClick={() => {
+                  logSecurityEvent('ai_context_cancelled', 'Cancelled sending message to external AI.', 'info');
+                  setPendingContextPreview(null);
+                }}
                 className="min-h-[42px] px-4 rounded-xl border border-[var(--na-border)]"
               >
                 Cancel
@@ -2437,7 +2894,11 @@ export default function App() {
                 onClick={() => {
                   const p = pendingContextPreview;
                   setPendingContextPreview(null);
-                  void handleSendChat(p.prompt, true);
+                  logSecurityEvent('ai_context_approved', `Approved context preview for ${aiConfig.activeProvider}.`, 'info');
+                  void handleSendChat(p.prompt, {
+                    skipPreview: true,
+                    skipAppendUserMsg: Boolean(p.userAlreadyAppended),
+                  });
                 }}
                 className="min-h-[42px] px-4 rounded-xl bg-[var(--na-wine)] text-white font-medium"
               >

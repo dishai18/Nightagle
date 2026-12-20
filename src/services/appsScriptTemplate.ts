@@ -31,15 +31,16 @@ export const APPS_SCRIPT_MANIFEST_JSON = `{
   }
 }`;
 
-export function generateAppsScriptCodeGs(ownerEmail: string, sheetIdPlaceholder = 'PASTE_YOUR_NIGHTANGLE_VAULT_SHEET_ID'): string {
+export function generateAppsScriptCodeGs(ownerEmail?: string | null, sheetIdPlaceholder = 'PASTE_YOUR_NIGHTANGLE_VAULT_SHEET_ID'): string {
+  const safeEmail = ownerEmail && ownerEmail.includes('@') ? ownerEmail : 'YOUR_VERIFIED_GOOGLE_EMAIL';
   return `/**
  * Nightangle Background Automation (Google Apps Script)
  * Zero-billing background runner — executes every ~15 minutes inside your own Google account.
- * Owner lock: ${ownerEmail}
+ * Owner lock: ${safeEmail}
  * Single source of truth: "Nightangle Private Vault" Google Sheet.
  */
 
-var OWNER_EMAIL = '${ownerEmail}';
+var OWNER_EMAIL = '${safeEmail}';
 var SHEET_ID_PROP = 'NIGHTANGLE_VAULT_SHEET_ID';
 var LAST_SCAN_PROP = 'NIGHTANGLE_LAST_SCAN_ISO';
 var OPTED_IN_PROP = 'NIGHTANGLE_OPTED_IN';
@@ -47,7 +48,9 @@ var SENT_DEDUP_PROP = 'NIGHTANGLE_SENT_KEYS_JSON';
 
 function setup(vaultSheetId) {
   var activeEmail = Session.getEffectiveUser().getEmail().toLowerCase();
-  if (activeEmail !== OWNER_EMAIL.toLowerCase()) {
+  if (OWNER_EMAIL === 'YOUR_VERIFIED_GOOGLE_EMAIL') {
+    OWNER_EMAIL = activeEmail;
+  } else if (activeEmail !== OWNER_EMAIL.toLowerCase()) {
     throw new Error('Owner verification failed: expected ' + OWNER_EMAIL + ', got ' + activeEmail);
   }
   var props = PropertiesService.getScriptProperties();
@@ -58,7 +61,6 @@ function setup(vaultSheetId) {
   props.setProperty(SHEET_ID_PROP, targetId);
   props.setProperty(OPTED_IN_PROP, 'true');
 
-  // Remove any existing triggers to prevent duplicates
   var triggers = ScriptApp.getProjectTriggers();
   for (var i = 0; i < triggers.length; i++) {
     if (triggers[i].getHandlerFunction() === 'scheduledTick') {
@@ -66,13 +68,12 @@ function setup(vaultSheetId) {
     }
   }
 
-  // Installable 15-minute trigger (within Google Apps Script free daily quotas)
   ScriptApp.newTrigger('scheduledTick')
     .timeBased()
     .everyMinutes(15)
     .create();
 
-  return { ok: true, message: 'Nightangle 15-minute background trigger installed for ' + OWNER_EMAIL };
+  return { ok: true, message: 'Nightangle 15-minute background trigger installed for ' + activeEmail };
 }
 
 function uninstall() {
@@ -92,7 +93,7 @@ function status() {
   var props = PropertiesService.getScriptProperties();
   var triggers = ScriptApp.getProjectTriggers();
   return {
-    ownerEmail: OWNER_EMAIL,
+    ownerEmail: Session.getEffectiveUser().getEmail(),
     optedIn: props.getProperty(OPTED_IN_PROP) === 'true',
     sheetIdConfigured: Boolean(props.getProperty(SHEET_ID_PROP)),
     lastSuccessfulScanISO: props.getProperty(LAST_SCAN_PROP) || 'Never',
@@ -107,7 +108,7 @@ function testRun() {
 function scheduledTick() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) {
-    return; // Prevent overlapping runs
+    return;
   }
   try {
     runNightangleScan(false);
@@ -129,11 +130,9 @@ function runNightangleScan(isDryTest) {
   var ss = SpreadsheetApp.openById(sheetId);
   var now = new Date();
   var lastScanISO = props.getProperty(LAST_SCAN_PROP);
-  // Overlap 5 minutes to recover missed checks without missing mail
   var lookbackMs = lastScanISO ? Math.max(new Date(lastScanISO).getTime() - 5 * 60000, now.getTime() - 24 * 3600000) : now.getTime() - 6 * 3600000;
   var lookbackEpochSec = Math.floor(lookbackMs / 1000);
 
-  // 1. Incremental Gmail check (includes already-read new messages, ignores Nightangle self-loops)
   var query = 'after:' + lookbackEpochSec + ' -in:spam -in:trash -subject:"[Nightangle-Alert]"';
   var threads = GmailApp.search(query, 0, 15);
   var urgentNotices = [];
@@ -154,10 +153,10 @@ function runNightangleScan(isDryTest) {
     }
   }
 
-  // 2. Check Reminders tab for due items & deduplicate
   var remSheet = ss.getSheetByName('Reminders');
   var sentMap = JSON.parse(props.getProperty(SENT_DEDUP_PROP) || '{}');
   var deliveredCount = 0;
+  var ownerAddr = Session.getEffectiveUser().getEmail();
 
   if (remSheet && remSheet.getLastRow() >= 2) {
     var data = remSheet.getDataRange().getValues();
@@ -182,7 +181,7 @@ function runNightangleScan(isDryTest) {
 
       if (!isDryTest) {
         MailApp.sendEmail({
-          to: OWNER_EMAIL,
+          to: ownerAddr,
           subject: '[Nightangle-Alert] ' + title,
           body: msg + '\\n\\nX-Nightangle-Generated: true\\nOpen Nightangle to view your linked study PDF and mark done.'
         });
@@ -193,7 +192,6 @@ function runNightangleScan(isDryTest) {
     }
   }
 
-  // Prune old dedup cache keys if large
   var keys = Object.keys(sentMap);
   if (keys.length > 250) {
     var trimmed = {};
@@ -202,7 +200,6 @@ function runNightangleScan(isDryTest) {
   }
   props.setProperty(SENT_DEDUP_PROP, JSON.stringify(sentMap));
 
-  // 3. Write status back to WorkerStatus tab (formula-injection safe)
   var wsSheet = ss.getSheetByName('WorkerStatus') || ss.insertSheet('WorkerStatus');
   if (wsSheet.getLastRow() === 0) {
     wsSheet.appendRow(['lastSuccessfulScanISO', 'status', 'urgentMailMatches', 'remindersDelivered']);
@@ -219,18 +216,15 @@ function runNightangleScan(isDryTest) {
   };
 }
 
-/**
- * Private Fallback Web App (Deploy -> Execute as Me -> Who has access: Only myself)
- */
 function doGet() {
   var email = Session.getActiveUser().getEmail();
-  if (email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+  var eff = Session.getEffectiveUser().getEmail();
+  if (email.toLowerCase() !== eff.toLowerCase()) {
     return HtmlService.createHtmlOutput('<p>Access denied.</p>');
   }
   var st = status();
   var html = '<div style="font-family:sans-serif;max-width:520px;margin:24px auto;padding:16px">' +
     '<h2>Nightangle Private Fallback</h2>' +
-    '<p>Owner: ' + st.ownerEmail + '</p>' +
     '<p>Last Scan: ' + st.lastSuccessfulScanISO + '</p>' +
     '<p>Active Triggers: ' + st.activeTriggerCount + '</p>' +
     '</div>';
@@ -277,7 +271,9 @@ export const FIRESTORE_BLUEPRINT_TEMPLATE = {
   },
 };
 
-export const FIRESTORE_RULES_TEMPLATE = `rules_version = '2';
+export function generateFirestoreRulesTemplate(ownerEmail?: string | null): string {
+  const emailRule = ownerEmail && ownerEmail.includes('@') ? ownerEmail : 'OWNER_EMAIL@example.com';
+  return `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /{document=**} {
@@ -287,7 +283,7 @@ service cloud.firestore {
     function isVerifiedOwner() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'dishasharma6391@gmail.com';
+        && request.auth.token.email == '${emailRule}';
     }
 
     match /owners/{ownerUid}/{subcollection}/{docId} {
@@ -296,9 +292,10 @@ service cloud.firestore {
   }
 }
 `;
+}
 
 export async function downloadProjectBackupZip(params: {
-  ownerEmail: string;
+  ownerEmail?: string | null;
   sheetId?: string;
   exportSnapshotJson: string;
 }): Promise<void> {
@@ -306,13 +303,13 @@ export async function downloadProjectBackupZip(params: {
   zip.file('apps-script/Code.gs', generateAppsScriptCodeGs(params.ownerEmail, params.sheetId));
   zip.file('apps-script/appsscript.json', APPS_SCRIPT_MANIFEST_JSON);
   zip.file('firebase/firebase-blueprint.json', JSON.stringify(FIRESTORE_BLUEPRINT_TEMPLATE, null, 2));
-  zip.file('firebase/firestore.rules', FIRESTORE_RULES_TEMPLATE);
+  zip.file('firebase/firestore.rules', generateFirestoreRulesTemplate(params.ownerEmail));
   zip.file(
     '.env.example',
     [
       'GEMINI_API_KEY="MY_GEMINI_API_KEY"',
       'APP_URL="MY_APP_URL"',
-      `OWNER_EMAIL="${params.ownerEmail}"`,
+      'OWNER_EMAIL="owner@example.com"',
       'CLOUDFLARE_ACCOUNT_ID=""',
       'CLOUDFLARE_API_TOKEN=""',
     ].join('\n')
@@ -323,7 +320,7 @@ export async function downloadProjectBackupZip(params: {
     [
       '# Nightangle Backup & Deployment Guide',
       '',
-      '1. Web App: Deploy via Google AI Studio Build or Cloud Run / Node 22 with `npm run build && npm start`.',
+      '1. Web App: Deploy via Render / Cloud Run / Node 22 with `npm run build && npm start`.',
       '2. Set `OWNER_EMAIL`, `GEMINI_API_KEY` (and optional `CLOUDFLARE_*` secrets) in server environment secrets.',
       '3. Background Trigger: Open https://script.google.com -> New Project -> paste `apps-script/Code.gs` and `apps-script/appsscript.json` -> Run `setup("YOUR_VAULT_SHEET_ID")` once.',
       '4. Restore Data: Open Nightangle -> Memory & Data -> Import Backup JSON and select `nightangle-backup.json`.',

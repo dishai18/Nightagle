@@ -28,6 +28,7 @@ export interface OwnerProfile {
   dailyAlertLimit: number;
   onboardingCompleted: boolean;
   onboardingStep: number;
+  sessionTimeoutHours?: number;
 }
 
 export type ExamConfirmationState =
@@ -190,6 +191,7 @@ export interface TaskItem {
   status: 'needsAction' | 'completed';
   listId?: string;
   examId?: string;
+  priority?: 'high' | 'medium' | 'low';
 }
 
 export interface ApplicationRecord {
@@ -197,6 +199,8 @@ export interface ApplicationRecord {
   company: string;
   role: string;
   stage: 'applied' | 'assessment' | 'interview' | 'offer' | 'rejected' | 'saved';
+  source?: string;
+  appliedDateISO?: string;
   interviewDateIST?: string;
   nextFollowUpIST?: string;
   sourceEmailId?: string;
@@ -221,6 +225,7 @@ export interface ChatThread {
   id: string;
   title: string;
   pinned: boolean;
+  archived?: boolean;
   temporary: boolean;
   messages: ChatMessage[];
   createdAtISO: string;
@@ -261,6 +266,26 @@ export interface ActionHistoryItem {
   payload?: Record<string, unknown>;
 }
 
+export interface SecurityLogEntry {
+  id: string;
+  timestampISO: string;
+  eventType:
+    | 'auth_success'
+    | 'auth_denied'
+    | 'auth_signout'
+    | 'session_expired'
+    | 'ai_context_approved'
+    | 'ai_context_cancelled'
+    | 'memory_sensitive_blocked'
+    | 'connector_toggled'
+    | 'plugin_test'
+    | 'backup_export'
+    | 'backup_import'
+    | 'prompt_injection_blocked';
+  detail: string;
+  severity: 'info' | 'warning' | 'alert';
+}
+
 export interface BackgroundWorkerStatus {
   sheetId?: string;
   sheetUrl?: string;
@@ -297,4 +322,63 @@ export interface MistakeLogEntry {
   correctAnswer: string;
   noteReference: string;
   createdAtISO: string;
+}
+
+export type SscSubject = 'Quant' | 'Reasoning' | 'English' | 'General Awareness';
+
+export interface SscChapterProgress {
+  id: string;
+  subject: SscSubject;
+  topic: string;
+  completed: boolean;
+  accuracyPct?: number;
+  notes?: string;
+}
+
+export interface SscMockLog {
+  id: string;
+  title: string;
+  dateISO: string;
+  score: number; // out of 200
+  attempted: number;
+  correct: number;
+  wrong: number;
+  timeMinutes: number;
+  weakTopics: string[];
+}
+
+export interface BcaSubjectTracker {
+  id: string;
+  semester: string;
+  subject: string;
+  attendedClasses: number;
+  totalClasses: number;
+  assignmentDone: boolean;
+  practicalDone: boolean;
+  internalMarks?: string;
+}
+
+export interface DailyHabitItem {
+  id: string;
+  title: string;
+  streak: number;
+  completedTodayISO?: string;
+}
+
+export interface CareerProjectItem {
+  id: string;
+  name: string;
+  stack: string;
+  status: 'planned' | 'in_progress' | 'completed';
+  missingSkills: string[];
+  targetRole: string;
+}
+
+export interface AcademicsWorkspaceData {
+  sscChapters: SscChapterProgress[];
+  sscMocks: SscMockLog[];
+  bcaSubjects: BcaSubjectTracker[];
+  habits: DailyHabitItem[];
+  careerProjects: CareerProjectItem[];
+  scratchpad: string;
 }

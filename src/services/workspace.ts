@@ -1,4 +1,4 @@
-import { OWNER_EMAIL, getAccessToken } from './auth';
+import { getAccessToken, getVerifiedOwnerEmail } from './auth';
 import { parseGoogleApiError } from './sheetsDb';
 import { prioritizeEmail } from '../core/mailAndSecurity';
 import type { CalendarEventItem, MailAlert, TaskItem } from '../core/types';
@@ -32,7 +32,11 @@ async function wsFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   }
   const headers = new Headers(init.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(url, {
+    ...init,
+    headers,
+    signal: init.signal ?? AbortSignal.timeout(15_000),
+  });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     const parsed = parseGoogleApiError(res.status, errText);
@@ -81,11 +85,28 @@ function extractPlainTextFromGmailPayload(payload?: GmailMessagePart): string {
   return '';
 }
 
+export function buildSafeGmailComposeUrl(params: {
+  to: string;
+  subject: string;
+  body: string;
+}): string {
+  const emailMatch = params.to.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  const toAddr = emailMatch ? emailMatch[0] : '';
+  const query = new URLSearchParams({
+    view: 'cm',
+    fs: '1',
+    to: toAddr,
+    su: params.subject.startsWith('Re:') ? params.subject : `Re: ${params.subject}`,
+    body: params.body,
+  });
+  return `https://mail.google.com/mail/?${query.toString()}`;
+}
+
 export async function fetchPrioritizedGmailAlerts(
   referenceNowISO: string,
   maxResults = 15
 ): Promise<MailAlert[]> {
-  // Read-only query: explicitly includes already-read messages (do not restrict to is:unread)
+  const ownerEmail = getVerifiedOwnerEmail() || 'owner@private.local';
   const listRes = await wsFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
     `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxResults}&q=${encodeURIComponent(
       'newer_than:14d -in:spam -in:trash'
@@ -125,7 +146,7 @@ export async function fetchPrioritizedGmailAlerts(
         receivedAtISO,
         isUnread: Boolean(msg.labelIds?.includes('UNREAD')),
         labelIds: msg.labelIds,
-        ownerEmail: OWNER_EMAIL,
+        ownerEmail,
       },
       referenceNowISO
     );
@@ -230,7 +251,6 @@ export async function createOrUpdateCalendarEventVerified(params: {
     body: JSON.stringify(body),
   });
 
-  // Read-back verification: never claim event exists without verifying provider result
   const verified = await wsFetch<{
     id: string;
     summary?: string;
@@ -330,7 +350,7 @@ export async function downloadDriveFileBytes(fileId: string): Promise<ArrayBuffe
   if (!token) throw new WorkspaceApiError('Google Drive authorization expired.', 401);
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
-    { headers: { Authorization: `Bearer ${token}` } }
+    { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) }
   );
   if (!res.ok) throw new WorkspaceApiError(`Unable to download Drive file (${res.status})`, res.status);
   return res.arrayBuffer();
@@ -370,6 +390,7 @@ export async function uploadPdfToDrive(params: {
         'Content-Type': `multipart/related; boundary=${boundary}`,
       },
       body: bodyBlob,
+      signal: AbortSignal.timeout(25_000),
     }
   );
   if (!res.ok) {

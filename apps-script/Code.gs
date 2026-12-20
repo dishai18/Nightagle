@@ -1,26 +1,38 @@
 /**
  * Nightangle Background Automation (Google Apps Script)
  * Zero-billing background runner — executes every ~15 minutes inside your own Google account.
- * Owner lock: dishasharma6391@gmail.com
  * Single source of truth: "Nightangle Private Vault" Google Sheet.
  */
 
-var OWNER_EMAIL = 'dishasharma6391@gmail.com';
+var DEFAULT_OWNER_PLACEHOLDER = 'REPLACE_WITH_YOUR_AUTHORIZED_GMAIL';
+var OWNER_EMAIL_PROP = 'NIGHTANGLE_OWNER_EMAIL';
 var SHEET_ID_PROP = 'NIGHTANGLE_VAULT_SHEET_ID';
 var LAST_SCAN_PROP = 'NIGHTANGLE_LAST_SCAN_ISO';
 var OPTED_IN_PROP = 'NIGHTANGLE_OPTED_IN';
 var SENT_DEDUP_PROP = 'NIGHTANGLE_SENT_KEYS_JSON';
 
-function setup(vaultSheetId) {
-  var activeEmail = Session.getEffectiveUser().getEmail().toLowerCase();
-  if (activeEmail !== OWNER_EMAIL.toLowerCase()) {
-    throw new Error('Owner verification failed: expected ' + OWNER_EMAIL + ', got ' + activeEmail);
-  }
+function getConfiguredOwnerEmail() {
   var props = PropertiesService.getScriptProperties();
+  var stored = props.getProperty(OWNER_EMAIL_PROP);
+  if (stored) return stored;
+  if (DEFAULT_OWNER_PLACEHOLDER.indexOf('REPLACE_WITH_') !== 0) {
+    return DEFAULT_OWNER_PLACEHOLDER;
+  }
+  return Session.getEffectiveUser().getEmail();
+}
+
+function setup(vaultSheetId, optionalOwnerEmail) {
+  var activeEmail = Session.getEffectiveUser().getEmail().toLowerCase();
+  var props = PropertiesService.getScriptProperties();
+  var targetOwner = (optionalOwnerEmail || props.getProperty(OWNER_EMAIL_PROP) || activeEmail).toLowerCase();
+  if (activeEmail !== targetOwner) {
+    throw new Error('Owner verification failed: run setup() from your authorized Google account.');
+  }
   var targetId = vaultSheetId || props.getProperty(SHEET_ID_PROP);
   if (!targetId) {
     throw new Error('Pass your Nightangle Private Vault Google Sheet ID to setup(sheetId).');
   }
+  props.setProperty(OWNER_EMAIL_PROP, targetOwner);
   props.setProperty(SHEET_ID_PROP, targetId);
   props.setProperty(OPTED_IN_PROP, 'true');
 
@@ -36,7 +48,7 @@ function setup(vaultSheetId) {
     .everyMinutes(15)
     .create();
 
-  return { ok: true, message: 'Nightangle 15-minute background trigger installed for ' + OWNER_EMAIL };
+  return { ok: true, message: 'Nightangle 15-minute background trigger installed for ' + targetOwner };
 }
 
 function uninstall() {
@@ -56,7 +68,7 @@ function status() {
   var props = PropertiesService.getScriptProperties();
   var triggers = ScriptApp.getProjectTriggers();
   return {
-    ownerEmail: OWNER_EMAIL,
+    ownerEmail: getConfiguredOwnerEmail(),
     optedIn: props.getProperty(OPTED_IN_PROP) === 'true',
     sheetIdConfigured: Boolean(props.getProperty(SHEET_ID_PROP)),
     lastSuccessfulScanISO: props.getProperty(LAST_SCAN_PROP) || 'Never',
@@ -82,6 +94,7 @@ function scheduledTick() {
 
 function runNightangleScan(isDryTest) {
   var props = PropertiesService.getScriptProperties();
+  var ownerEmail = getConfiguredOwnerEmail();
   if (!isDryTest && props.getProperty(OPTED_IN_PROP) !== 'true') {
     return { skipped: true, reason: 'Background trigger not opted in.' };
   }
@@ -145,7 +158,7 @@ function runNightangleScan(isDryTest) {
 
       if (!isDryTest) {
         MailApp.sendEmail({
-          to: OWNER_EMAIL,
+          to: ownerEmail,
           subject: '[Nightangle-Alert] ' + title,
           body: msg + '\n\nX-Nightangle-Generated: true\nOpen Nightangle to view your linked study PDF and mark done.'
         });
@@ -182,13 +195,13 @@ function runNightangleScan(isDryTest) {
 
 function doGet() {
   var email = Session.getActiveUser().getEmail();
-  if (email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+  var ownerEmail = getConfiguredOwnerEmail();
+  if (!ownerEmail || email.toLowerCase() !== ownerEmail.toLowerCase()) {
     return HtmlService.createHtmlOutput('<p>Access denied.</p>');
   }
   var st = status();
   var html = '<div style="font-family:sans-serif;max-width:520px;margin:24px auto;padding:16px">' +
     '<h2>Nightangle Private Fallback</h2>' +
-    '<p>Owner: ' + st.ownerEmail + '</p>' +
     '<p>Last Scan: ' + st.lastSuccessfulScanISO + '</p>' +
     '<p>Active Triggers: ' + st.activeTriggerCount + '</p>' +
     '</div>';

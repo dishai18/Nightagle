@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Edit3, History, MessageSquare, Pin, Plus, Search, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, Edit3, History, MessageSquare, Pin, Plus, Search, Trash2, X } from 'lucide-react';
 import { filterAndSortChats, formatChatHistoryDate } from '../core/chatHistory';
 import type { ChatThread } from '../core/types';
 
@@ -12,6 +12,7 @@ interface ChatHistoryModalProps {
   onSelectChat: (chatId: string) => void;
   onNewChat: (temporary?: boolean) => void;
   onTogglePin: (chatId: string) => void;
+  onToggleArchive?: (chatId: string) => void;
   onRenameChat: (chatId: string, newTitle: string) => void;
   onDeleteChat: (chatId: string) => void;
 }
@@ -25,16 +26,23 @@ export const ChatHistoryModal: React.FC<ChatHistoryModalProps> = ({
   onSelectChat,
   onNewChat,
   onTogglePin,
+  onToggleArchive,
   onRenameChat,
   onDeleteChat,
 }) => {
   const [query, setQuery] = useState('');
+  const [viewFilter, setViewFilter] = useState<'active' | 'archived'>('active');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
   if (!open) return null;
 
-  const sortedChats = filterAndSortChats(chats, query);
+  const archivedCount = chats.filter((c) => Boolean(c.archived)).length;
+  const activeCount = chats.length - archivedCount;
+  const sortedChats = filterAndSortChats(chats, query, {
+    includeArchived: viewFilter === 'archived',
+    onlyArchived: viewFilter === 'archived',
+  });
 
   return (
     <div
@@ -86,8 +94,8 @@ export const ChatHistoryModal: React.FC<ChatHistoryModalProps> = ({
           </div>
         </div>
 
-        {/* Search */}
-        <div className="px-4 sm:px-5 py-3 border-b border-[var(--na-border)] bg-[var(--na-canvas)]/50">
+        {/* Search + Filter */}
+        <div className="px-4 sm:px-5 py-3 border-b border-[var(--na-border)] bg-[var(--na-canvas)]/50 space-y-2.5">
           <div className="relative">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#6B5B7B]" />
             <input
@@ -99,13 +107,39 @@ export const ChatHistoryModal: React.FC<ChatHistoryModalProps> = ({
               className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-[var(--na-border)] bg-[var(--na-surface)] text-sm"
             />
           </div>
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewFilter('active')}
+              className={`min-h-[32px] px-3 rounded-xl font-medium ${
+                viewFilter === 'active'
+                  ? 'bg-[var(--na-wine)] text-white'
+                  : 'border border-[var(--na-border)] bg-[var(--na-surface)]'
+              }`}
+            >
+              Active ({activeCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewFilter('archived')}
+              className={`min-h-[32px] px-3 rounded-xl font-medium ${
+                viewFilter === 'archived'
+                  ? 'bg-[var(--na-wine)] text-white'
+                  : 'border border-[var(--na-border)] bg-[var(--na-surface)]'
+              }`}
+            >
+              Archived ({archivedCount})
+            </button>
+          </div>
         </div>
 
         {/* Thread list */}
         <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-2">
           {sortedChats.length === 0 ? (
             <div className="py-10 text-center text-sm text-[#6B5B7B] dark:text-[#BBAAD0]">
-              No matching conversations found.
+              {viewFilter === 'archived'
+                ? 'No archived conversations yet.'
+                : 'No matching conversations found.'}
             </div>
           ) : (
             sortedChats.map((c) => {
@@ -203,6 +237,16 @@ export const ChatHistoryModal: React.FC<ChatHistoryModalProps> = ({
                       >
                         <Pin className="w-3.5 h-3.5" />
                       </button>
+                      {onToggleArchive && (
+                        <button
+                          type="button"
+                          aria-label={c.archived ? `Unarchive conversation ${c.title}` : `Archive conversation ${c.title}`}
+                          onClick={() => onToggleArchive(c.id)}
+                          className="min-h-[36px] min-w-[36px] rounded-xl inline-flex items-center justify-center hover:bg-[var(--na-surface-muted)]"
+                        >
+                          {c.archived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                        </button>
+                      )}
                       {chats.length > 1 && (
                         <button
                           type="button"

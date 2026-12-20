@@ -1,19 +1,50 @@
 import type { ChatThread } from './types';
 
-export function filterAndSortChats(chats: ChatThread[], query: string): ChatThread[] {
+export function filterAndSortChats(
+  chats: ChatThread[],
+  query: string,
+  options: { includeArchived?: boolean; onlyArchived?: boolean } = {}
+): ChatThread[] {
   const q = query.trim().toLowerCase();
-  const filtered = !q
-    ? [...chats]
-    : chats.filter(
-        (c) =>
-          c.title.toLowerCase().includes(q) ||
-          c.messages.some((m) => m.content.toLowerCase().includes(q))
-      );
+  const filtered = chats.filter((c) => {
+    const isArchived = Boolean(c.archived);
+    if (options.onlyArchived && !isArchived) return false;
+    if (!options.onlyArchived && !options.includeArchived && isArchived) return false;
+    if (!q) return true;
+    return (
+      c.title.toLowerCase().includes(q) ||
+      c.messages.some((m) => m.content.toLowerCase().includes(q))
+    );
+  });
 
   return filtered.sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return b.updatedAtISO.localeCompare(a.updatedAtISO);
   });
+}
+
+export function generateSmartChatTitle(firstPrompt: string): string {
+  const cleaned = firstPrompt
+    .replace(/^remember\s+(this|that)\s*[:,-]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'New conversation';
+
+  // Common concise academic/planning topic extraction
+  if (/what should i do next/i.test(cleaned)) return 'Next Action & Priorities';
+  if (/\bssc\b|\bchsl\b/i.test(cleaned)) return 'SSC CHSL Prep & Strategy';
+  if (/\bbca\b|\bviva\b|\bpractical\b/i.test(cleaned)) {
+    const short = cleaned.slice(0, 38).trim();
+    return short.length < cleaned.length ? `${short}…` : short;
+  }
+
+  const withoutFiller = cleaned
+    .replace(/^(hey\s+nightangle|hi|hello|can you|please|explain|tell me about)\s+/i, '')
+    .trim();
+  const target = withoutFiller || cleaned;
+  const words = target.split(' ').slice(0, 6).join(' ');
+  const capitalized = words.charAt(0).toUpperCase() + words.slice(1);
+  return capitalized.length > 40 ? `${capitalized.slice(0, 39)}…` : capitalized;
 }
 
 export function mergeChatThreads(localChats: ChatThread[], remoteChats: ChatThread[]): ChatThread[] {

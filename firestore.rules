@@ -8,7 +8,8 @@ service cloud.firestore {
     function isVerifiedOwner() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'dishasharma6391@gmail.com';
+        && hashing.sha256(request.auth.token.email.lower()).toHexString().lower()
+          == '19923259d147b9ca373530da57133837fc4db490a00a7bbbaa64c5b08776cbde';
     }
 
     match /owners/{ownerUid}/{subcollection}/{docId} {

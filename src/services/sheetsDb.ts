@@ -1,6 +1,7 @@
 import { getAccessToken } from './auth';
 import { escapeSheetFormulaCell } from '../core/mailAndSecurity';
 import type {
+  AcademicsWorkspaceData,
   ActionHistoryItem,
   ApplicationRecord,
   BackgroundWorkerStatus,
@@ -28,6 +29,7 @@ export interface NightangleVaultSnapshot {
   history: ActionHistoryItem[];
   mistakes: MistakeLogEntry[];
   workerStatus: BackgroundWorkerStatus;
+  academicsData?: AcademicsWorkspaceData;
   updatedAtISO: string;
 }
 
@@ -260,12 +262,13 @@ export async function syncVaultToGoogleSheet(
 
   const valueRanges = [
     {
-      range: 'Meta!A1:C4',
+      range: 'Meta!A1:C5',
       values: [
         ['key', 'value', 'updatedAtISO'],
         ['profile', escapeSheetFormulaCell(JSON.stringify(snapshot.profile)), snapshot.updatedAtISO],
         ['mistakes', escapeSheetFormulaCell(JSON.stringify(snapshot.mistakes)), snapshot.updatedAtISO],
         ['workerStatus', escapeSheetFormulaCell(JSON.stringify(snapshot.workerStatus)), snapshot.updatedAtISO],
+        ['academicsData', escapeSheetFormulaCell(JSON.stringify(snapshot.academicsData || {})), snapshot.updatedAtISO],
       ],
     },
     {
@@ -354,7 +357,7 @@ export async function syncVaultToGoogleSheet(
     {
       range: 'Chats!A1',
       values: serializeRows(
-        ['id', 'title', 'pinned', 'temporary', 'messages', 'createdAtISO', 'updatedAtISO'],
+        ['id', 'title', 'pinned', 'archived', 'temporary', 'messages', 'createdAtISO', 'updatedAtISO'],
         snapshot.chats
           .filter((c) => !c.temporary)
           .slice(0, 60)
@@ -481,6 +484,7 @@ export async function loadVaultFromGoogleSheet(
   let profile: OwnerProfile | undefined;
   let mistakes: MistakeLogEntry[] | undefined;
   let workerStatus: BackgroundWorkerStatus | undefined;
+  let academicsData: AcademicsWorkspaceData | undefined;
 
   for (const row of metaRows.slice(1)) {
     const k = unescapeSheetValue(row[0] || '');
@@ -490,6 +494,7 @@ export async function loadVaultFromGoogleSheet(
       if (k === 'profile') profile = JSON.parse(v) as OwnerProfile;
       if (k === 'mistakes') mistakes = JSON.parse(v) as MistakeLogEntry[];
       if (k === 'workerStatus') workerStatus = JSON.parse(v) as BackgroundWorkerStatus;
+      if (k === 'academicsData') academicsData = JSON.parse(v) as AcademicsWorkspaceData;
     } catch {
       // Ignore malformed row
     }
@@ -513,6 +518,7 @@ export async function loadVaultFromGoogleSheet(
     profile,
     mistakes,
     workerStatus,
+    academicsData,
     exams: parseRows<ExamRecord>(vr[1]?.values, ['linkedNoteIds', 'aliases', 'conflicts', 'uncoveredTopics']),
     reminders: parseRows<ReminderRecord>(vr[2]?.values, ['channelsDelivered']),
     notes: parseRows<NoteRecord>(vr[3]?.values, ['aliases']).map((n) => ({

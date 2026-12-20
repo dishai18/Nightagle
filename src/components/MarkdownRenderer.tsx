@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Check, Copy } from 'lucide-react';
+import { highlightCodeToHtml, injectMathHtmlMarkers } from '../core/markdownRich';
 
 interface MarkdownRendererProps {
   content: string;
@@ -10,6 +11,7 @@ interface MarkdownRendererProps {
 interface Segment {
   type: 'html' | 'code';
   content: string;
+  highlightedHtml?: string;
   lang?: string;
 }
 
@@ -17,6 +19,24 @@ marked.setOptions({
   gfm: true,
   breaks: true,
 });
+
+function sanitizeRichMarkdownPart(mdPart: string): string {
+  const { processed, mathBlocks } = injectMathHtmlMarkers(mdPart);
+  let restored = marked.parse(processed, { async: false }) as string;
+  for (const [token, block] of mathBlocks.entries()) {
+    const wrapped = block.display
+      ? `<div class="na-math-display">${block.html}</div>`
+      : `<span class="na-math-inline">${block.html}</span>`;
+    restored = restored.split(token).join(wrapped);
+  }
+  return DOMPurify.sanitize(restored, {
+    ALLOWED_TAGS: [
+      'h1', 'h2', 'h3', 'h4', 'p', 'br', 'strong', 'em', 'del', 'code', 'span', 'div', 'sup', 'sub',
+      'ul', 'ol', 'li', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'hr',
+    ],
+    ALLOWED_ATTR: ['href', 'target', 'rel', 'class'],
+  });
+}
 
 function splitCodeSegments(raw: string): Segment[] {
   const segments: Segment[] = [];
@@ -27,35 +47,26 @@ function splitCodeSegments(raw: string): Segment[] {
   while ((match = regex.exec(raw)) !== null) {
     if (match.index > lastIndex) {
       const mdPart = raw.slice(lastIndex, match.index);
-      const parsed = marked.parse(mdPart, { async: false }) as string;
-      const clean = DOMPurify.sanitize(parsed, {
-        ALLOWED_TAGS: [
-          'h1', 'h2', 'h3', 'h4', 'p', 'br', 'strong', 'em', 'del', 'code',
-          'ul', 'ol', 'li', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'hr',
-        ],
-        ALLOWED_ATTR: ['href', 'target', 'rel'],
-      });
-      segments.push({ type: 'html', content: clean });
+      segments.push({ type: 'html', content: sanitizeRichMarkdownPart(mdPart) });
     }
+    const lang = match[1] || 'text';
+    const rawCode = match[2].replace(/\n$/, '');
+    const highlightedHtml = DOMPurify.sanitize(highlightCodeToHtml(rawCode, lang), {
+      ALLOWED_TAGS: ['span'],
+      ALLOWED_ATTR: ['class'],
+    });
     segments.push({
       type: 'code',
-      lang: match[1] || 'text',
-      content: match[2].replace(/\n$/, ''),
+      lang,
+      content: rawCode,
+      highlightedHtml,
     });
     lastIndex = regex.lastIndex;
   }
 
   if (lastIndex < raw.length) {
     const mdPart = raw.slice(lastIndex);
-    const parsed = marked.parse(mdPart, { async: false }) as string;
-    const clean = DOMPurify.sanitize(parsed, {
-      ALLOWED_TAGS: [
-        'h1', 'h2', 'h3', 'h4', 'p', 'br', 'strong', 'em', 'del', 'code',
-        'ul', 'ol', 'li', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'hr',
-      ],
-      ALLOWED_ATTR: ['href', 'target', 'rel'],
-    });
-    segments.push({ type: 'html', content: clean });
+    segments.push({ type: 'html', content: sanitizeRichMarkdownPart(mdPart) });
   }
 
   return segments;
@@ -93,7 +104,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
               </button>
             </div>
             <pre className="!m-0 !border-0 !rounded-none">
-              <code>{seg.content}</code>
+              <code dangerouslySetInnerHTML={{ __html: seg.highlightedHtml || '' }} />
             </pre>
           </div>
         ) : (

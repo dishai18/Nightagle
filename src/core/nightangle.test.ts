@@ -10,14 +10,30 @@ import {
 import {
   checkCalendarSlotConflict,
   escapeSheetFormulaCell,
+  isPrivateOrReservedIp,
   prioritizeEmail,
   validateSafeHttpsUrl,
 } from './mailAndSecurity';
-import { buildGroundedQuizFromNote, matchNotesForSubject } from './notesMatcher';
-import { createSandboxFixtures, SANDBOX_SIMULATED_NOW_ISO } from './sandboxData';
+import {
+  answerQuestionFromNote,
+  buildFlashcardsFromNote,
+  buildGroundedQuizFromNote,
+  buildRevisionSheetFromNote,
+  matchNotesForSubject,
+} from './notesMatcher';
+import { createSandboxAcademicsData, createSandboxFixtures, SANDBOX_SIMULATED_NOW_ISO } from './sandboxData';
 import { extractInteractionText, parseSseBuffer } from './aiStream';
-import { filterAndSortChats, mergeChatThreads } from './chatHistory';
-import type { QuietHoursConfig } from './types';
+import { filterAndSortChats, generateSmartChatTitle, mergeChatThreads } from './chatHistory';
+import { evaluateSafeMathExpression } from './mathEvaluator';
+import { highlightCodeToHtml, injectMathHtmlMarkers } from './markdownRich';
+import {
+  detectMemoryDuplicateOrConflict,
+  isSensitiveMemoryCandidate,
+  validateAndParseBackupJson,
+} from './memoryEngine';
+import { buildDotProactiveBriefing, isWithinQuietHoursIST } from './proactiveEngine';
+import { computeBcaAttendanceSummary, computeSscAnalytics } from './sscAndAcademic';
+import type { MemoryItem, QuietHoursConfig } from './types';
 
 const DEFAULT_QUIET: QuietHoursConfig = {
   enabled: true,
@@ -182,12 +198,12 @@ test('Email triage keeps already-read interview mail, filters promotions, preven
     {
       messageId: 'loop1',
       threadId: 'th_loop',
-      from: 'dishasharma6391@gmail.com',
+      from: 'owner@example.edu',
       subject: '[Nightangle-Alert] Reminder: SE Exam',
       bodyText: 'X-Nightangle-Generated: true',
       receivedAtISO: SANDBOX_SIMULATED_NOW_ISO,
       isUnread: true,
-      ownerEmail: 'dishasharma6391@gmail.com',
+      ownerEmail: 'owner@example.edu',
     },
     SANDBOX_SIMULATED_NOW_ISO
   );
@@ -334,6 +350,144 @@ test('mergeChatThreads preserves newer threads across local and remote stores an
   const merged = mergeChatThreads(local, remote);
   assert.deepEqual(merged.map((c) => c.id), ['c2', 'c1']);
   assert.equal(merged.find((c) => c.id === 'c1')?.title, 'Local Newer');
+});
+
+test('CSP-safe math evaluator handles expressions accurately and rejects code injection', () => {
+  const r1 = evaluateSafeMathExpression('sqrt(144) + 8');
+  assert.equal(r1.ok, true);
+  assert.equal(r1.value, 20);
+  const r2 = evaluateSafeMathExpression('pow(2, 5) - 2');
+  assert.equal(r2.ok, true);
+  assert.equal(r2.value, 30);
+  const r3 = evaluateSafeMathExpression('(10 + 5) * 2 / 3');
+  assert.equal(r3.ok, true);
+  assert.equal(r3.value, 10);
+  assert.equal(evaluateSafeMathExpression('process.exit(1)').ok, false);
+  assert.equal(evaluateSafeMathExpression('window.alert(1)').ok, false);
+});
+
+test('Syntax highlighter escapes HTML/XSS and math injector renders safe markers', () => {
+  const html = highlightCodeToHtml('const x = "<script>alert(1)</script>";', 'ts');
+  assert.equal(html.includes('<script>'), false);
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(html.includes('na-tok-keyword'));
+
+  const { processed, mathBlocks } = injectMathHtmlMarkers('Formula: $E = mc^2$ and $$\\frac{1}{2}$$ and $50');
+  assert.ok(processed.includes('NAMATHINLINE'));
+  assert.ok(processed.includes('NAMATHBLOCK'));
+  assert.ok(processed.includes('$50'));
+  assert.equal(mathBlocks.size, 2);
+});
+
+test('Memory engine blocks sensitive secrets, detects numeric contradictions, and validates backups', () => {
+  assert.equal(isSensitiveMemoryCandidate('My API key is AIzaSyD891234567890abcdef12345').sensitive, true);
+  assert.equal(isSensitiveMemoryCandidate('My OTP is 492011').sensitive, true);
+  assert.equal(isSensitiveMemoryCandidate('Targeting 145 marks in SSC CHSL').sensitive, false);
+
+  const existing: MemoryItem[] = [
+    {
+      id: 'm1',
+      key: 'k1',
+      content: 'My SSC CHSL mock target score is 135',
+      category: 'goal',
+      source: 'User',
+      confidence: 'high',
+      status: 'active',
+      createdAtISO: '2026-12-01T10:00:00Z',
+      updatedAtISO: '2026-12-01T10:00:00Z',
+    },
+  ];
+  const dup = detectMemoryDuplicateOrConflict(existing, 'My SSC CHSL mock target score is 135', 'goal');
+  assert.ok(dup.duplicate);
+  const conflict = detectMemoryDuplicateOrConflict(existing, 'My SSC CHSL mock target score is 150', 'goal');
+  assert.ok(conflict.contradiction);
+
+  const backup = validateAndParseBackupJson(
+    JSON.stringify({
+      memories: [
+        ...existing,
+        { id: 'bad', key: 'bad', content: 'password is secret123', category: 'fact', source: 'x', confidence: 'low', status: 'active', createdAtISO: '', updatedAtISO: '' },
+      ],
+      chats: [],
+    })
+  );
+  assert.equal(backup.valid, true);
+  assert.equal(backup.memories.length, 1);
+});
+
+test('Dot proactive engine generates agenda, honors quiet hours, and explains nudges', () => {
+  const fx = createSandboxFixtures();
+  const academics = createSandboxAcademicsData();
+  const briefing = buildDotProactiveBriefing({
+    nowISO: fx.simulatedNowISO,
+    profile: {
+      ownerEmail: 'maya@example.edu',
+      preferredName: 'Maya',
+      language: 'en',
+      timezone: 'Asia/Kolkata',
+      activeProfiles: ['bca', 'ssc_chsl', 'coding_internships'],
+      usualStudyHours: '7-10 PM',
+      commitments: '',
+      commute: '',
+      examGoals: 'SSC 140+',
+      proactivity: 'proactive',
+      quietHours: DEFAULT_QUIET,
+      dailyAlertLimit: 6,
+      onboardingCompleted: true,
+      onboardingStep: 0,
+    },
+    exams: fx.exams,
+    notes: fx.notes,
+    tasks: [{ id: 't1', title: 'Revise SE Unit 3', status: 'needsAction' }],
+    calendarEvents: fx.calendarEvents,
+    mails: fx.mails,
+    applications: fx.applications,
+    sscMocks: academics.sscMocks,
+  });
+  assert.ok(briefing.morningAgenda.length >= 1);
+  assert.ok(briefing.nudges.length >= 1);
+  assert.ok(briefing.nudges[0].whyReason.length > 10);
+  assert.equal(isWithinQuietHoursIST('2026-12-14T23:15:00+05:30', {
+    ownerEmail: '', preferredName: '', language: 'en', timezone: 'Asia/Kolkata',
+    activeProfiles: [], usualStudyHours: '', commitments: '', commute: '', examGoals: '',
+    proactivity: 'balanced', quietHours: DEFAULT_QUIET, dailyAlertLimit: 5, onboardingCompleted: true, onboardingStep: 0,
+  }), true);
+});
+
+test('SSC CHSL & BCA analytics + Study Studio grounded helpers + SSRF IPv6/IPv4 + chat archiving', () => {
+  const academics = createSandboxAcademicsData();
+  const ssc = computeSscAnalytics(academics.sscChapters, academics.sscMocks, 140);
+  assert.equal(ssc.latestScore, 138);
+  assert.equal(ssc.targetGap, 2);
+  assert.ok(ssc.weakTopics.length > 0);
+
+  const bca = computeBcaAttendanceSummary(academics.bcaSubjects);
+  assert.ok(bca.overallPct !== null);
+  assert.ok(bca.lowAttendanceSubjects.some((s) => s.subject.includes('Operating Systems')));
+
+  const fx = createSandboxFixtures();
+  const cards = buildFlashcardsFromNote(fx.notes[0]);
+  assert.ok(cards.length > 0);
+  const sheet = buildRevisionSheetFromNote(fx.notes[0]);
+  assert.ok(sheet.keyPoints.length > 0);
+  const ans = answerQuestionFromNote(fx.notes[1], 'What is Black-Box testing?');
+  assert.equal(ans.covered, true);
+  const uncovered = answerQuestionFromNote(fx.notes[0], 'What is quantum cryptography?');
+  assert.equal(uncovered.covered, false);
+
+  assert.equal(isPrivateOrReservedIp('::1'), true);
+  assert.equal(isPrivateOrReservedIp('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('fd12:3456:789a::1'), true);
+  assert.equal(isPrivateOrReservedIp('100.64.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
+
+  assert.match(generateSmartChatTitle('please explain normal forms in dbms sql'), /^Explain normal forms/);
+  const archivedChats = [
+    { id: 'a1', title: 'Archived', pinned: false, archived: true, temporary: false, createdAtISO: '2026-12-14T10:00:00Z', updatedAtISO: '2026-12-14T10:00:00Z', messages: [] },
+    { id: 'a2', title: 'Active', pinned: false, archived: false, temporary: false, createdAtISO: '2026-12-14T11:00:00Z', updatedAtISO: '2026-12-14T11:00:00Z', messages: [] },
+  ];
+  assert.deepEqual(filterAndSortChats(archivedChats, '').map((c) => c.id), ['a2']);
+  assert.deepEqual(filterAndSortChats(archivedChats, '', { includeArchived: true, onlyArchived: true }).map((c) => c.id), ['a1']);
 });
 
 

@@ -58,7 +58,10 @@ export const ProactiveExamAlertCard: React.FC<ProactiveExamAlertCardProps> = ({
             <span className="tabular-nums">{fullDateLabel}</span>
           </div>
           <span className="hidden sm:inline" aria-hidden="true">·</span>
-          <span>Source: {prompt.exam.sourceLabel}</span>
+          <span>
+            {prompt.exam.confirmationState === 'confirmed' ? 'Confirmed source: ' : 'Unconfirmed source: '}
+            {prompt.exam.sourceLabel}
+          </span>
         </div>
         <button
           type="button"
@@ -66,7 +69,7 @@ export const ProactiveExamAlertCard: React.FC<ProactiveExamAlertCardProps> = ({
           className="min-h-[36px] px-2.5 rounded-lg hover:bg-[var(--na-surface-muted)] inline-flex items-center gap-1.5 font-medium text-[var(--na-violet)] transition-colors"
         >
           <HelpCircle className="w-3.5 h-3.5" />
-          <span>How do you know?</span>
+          <span>Why Nightangle suggested this</span>
         </button>
       </div>
 

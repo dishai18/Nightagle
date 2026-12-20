@@ -1,22 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <radialGradient id="bg" cx="35%" cy="28%" r="75%">
+    <linearGradient id="na-bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#8A2D58" />
-      <stop offset="55%" stop-color="#5B1D3B" />
-      <stop offset="100%" stop-color="#271236" />
-    </radialGradient>
-    <radialGradient id="orb" cx="38%" cy="32%" r="65%">
-      <stop offset="0%" stop-color="#FDE8F2" />
-      <stop offset="55%" stop-color="#DDD6FE" />
-      <stop offset="100%" stop-color="#9333EA" stop-opacity="0.4" />
-    </radialGradient>
+      <stop offset="52%" stop-color="#5B1D3B" />
+      <stop offset="100%" stop-color="#281238" />
+    </linearGradient>
+    <linearGradient id="na-wing" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#FFF7FC" />
+      <stop offset="100%" stop-color="#E9D5FF" />
+    </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)" />
-  <circle cx="256" cy="256" r="142" fill="url(#orb)" opacity="0.22" />
-  <circle cx="256" cy="256" r="106" fill="none" stroke="#F5D0FE" stroke-opacity="0.35" stroke-width="6" />
+  <rect width="512" height="512" rx="116" fill="url(#na-bg)" />
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#F5D0FE" stroke-opacity="0.22" stroke-width="6" />
+  <!-- Geometric Crescent + Acoustic Wing Silhouette -->
   <path
-    d="M276 146c-58 10-100 62-96 120 4 56 50 100 106 100 32 0 61-14 81-37-46 6-89-24-99-70-10-42 12-86 50-106-13-6-27-9-42-7z"
+    d="M156 322c44 48 122 52 174 8 36-30 52-77 40-122-22 36-61 58-105 58-51 0-93-33-105-80-17 44-16 97-4 136z"
+    fill="url(#na-wing)"
+    opacity="0.96"
+  />
+  <path
+    d="M196 226c34-60 98-86 154-68-44 21-68 58-72 102-32-4-62-16-82-34z"
+    fill="#F9A8D4"
+    opacity="0.9"
+  />
+  <!-- Radiant Companion Star -->
+  <path
+    d="M342 132l9 22 22 9-22 9-9 22-9-22-22-9 22-9z"
     fill="#FAF5FF"
   />
-  <circle cx="312" cy="196" r="14" fill="#F9A8D4" />
 </svg>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { FlaskConical, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { NightangleLogo } from './NightangleLogo';
 
 interface SignedOutScreenProps {
   onSignIn: () => void;
@@ -22,9 +23,7 @@ export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
     <div className="min-h-screen nightangle-backdrop flex flex-col justify-between p-4 sm:p-8">
       <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-4 py-2">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#8A2D58] via-[#5B1D3B] to-[#3B1D5E] flex items-center justify-center shadow-sm nightangle-orb">
-            <span className="w-3 h-3 rounded-full bg-[#FDE8F2]" />
-          </div>
+          <NightangleLogo size={38} className="nightangle-orb shrink-0" />
           <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap">
             Nightangle
           </span>
